@@ -21,6 +21,15 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v6
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      # 테스트가 실패하면 배포하지 않는다. 배포 목록에서 빠진 모듈도 여기서 걸러진다.
+      - name: Run tests
+        run: node --test tests/*.test.mjs
+
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
 

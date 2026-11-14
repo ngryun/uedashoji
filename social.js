@@ -13,6 +13,13 @@ const LS_OWNER = 'guest.owner.v1';         // 로컬 모드 브라우저별 작�
 let mode = 'local';   // 'firebase' | 'local'
 let fb = null;        // Firestore 모듈 + db
 let initPromise = null;
+// 진행 중인 Firebase 연결. 제한 시간을 넘겨도 계속되며, 끝나면 그때 공유 모드로 올라간다.
+let connecting = null;
+// Firebase를 쓰도록 설정했지만 아직 연결하지 못한 상태. 이때 쓴 글은 연결되면 공유 방명록에 올린다.
+let awaitingConnection = false;
+let uploadingKept = false;
+const modeListeners = new Set();
+const guestbookWatchers = new Set();
 let memoryOwnerId = null;
 let lastPostInMemory = 0;
 const localWatchers = new Set();
@@ -27,48 +34,73 @@ globalThis.addEventListener?.('storage', event => {
 });
 
 export function getMode() { return mode; }
+// 설정은 되어 있는데 연결만 하지 못한 상태인지. 화면 안내 문구를 고르는 데 쓴다.
+export function isAwaitingConnection() { return awaitingConnection; }
+// 늦게 연결되어 로컬 → 공유로 바뀔 때 알린다.
+export function onModeChange(listener) {
+  modeListeners.add(listener);
+  return () => modeListeners.delete(listener);
+}
 
+function loadFirebaseModules() {
+  return Promise.all([
+    import(`https://www.gstatic.com/firebasejs/${FB_VERSION}/firebase-app.js`),
+    import(`https://www.gstatic.com/firebasejs/${FB_VERSION}/firebase-firestore.js`),
+    import(`https://www.gstatic.com/firebasejs/${FB_VERSION}/firebase-auth.js`),
+  ]);
+}
+
+// 연결 시도는 한 번에 하나만 둔다. 익명 로그인이 겹치면 작성자 ID가 바뀔 수 있다.
+function connect() {
+  connecting ??= (async () => {
+    const [appMod, fs, authMod] = await loadFirebaseModules();
+    const app = appMod.initializeApp(firebaseConfig);
+    const db = fs.getFirestore(app);
+    const auth = authMod.getAuth(app);
+    let authUser = auth.currentUser;
+    let authError = null;
+    try {
+      await authMod.setPersistence(auth, authMod.browserLocalPersistence);
+      if (typeof auth.authStateReady === 'function') await auth.authStateReady();
+      authUser = auth.currentUser;
+      if (!authUser) authUser = (await authMod.signInAnonymously(auth)).user;
+    } catch (err) {
+      authError = err;
+      console.warn('[social] 익명 작성자 인증 실패 — 새 글 수정 기능을 사용할 수 없습니다.', err);
+    }
+    fb = { db, ...fs, auth, authUser, authError };
+    mode = 'firebase';
+    awaitingConnection = false;
+    // 연결 전에 로컬 목록을 보던 화면을 공유 목록으로 옮기고, 보관해 둔 글을 올린다.
+    for (const watcher of guestbookWatchers) { watcher.stop(); attachGuestbookWatcher(watcher); }
+    uploadKeptEntries();
+    for (const listener of modeListeners) {
+      try { listener(mode); } catch (err) { console.warn('[social] 연결 알림 실패', err); }
+    }
+  })().finally(() => { connecting = null; });
+  return connecting;
+}
+
+// 연결에 실패해도 그 결과를 기억하지 않는다. 다음 호출(방명록 열기·글 남기기)이 다시 시도한다.
 export function initSocial() {
   if (initPromise) return initPromise;
-  initPromise = (async () => {
-    const configured = FIREBASE_ENABLED &&
-      firebaseConfig && !String(firebaseConfig.apiKey || '').startsWith('PASTE');
-    if (!configured) { mode = 'local'; return mode; }
-    try {
-      const modules = Promise.all([
-        import(`https://www.gstatic.com/firebasejs/${FB_VERSION}/firebase-app.js`),
-        import(`https://www.gstatic.com/firebasejs/${FB_VERSION}/firebase-firestore.js`),
-        import(`https://www.gstatic.com/firebasejs/${FB_VERSION}/firebase-auth.js`),
-      ]);
-      const [appMod, fs, authMod] = await Promise.race([
-        modules,
-        new Promise((_, reject) => setTimeout(
-          () => reject(new Error('Firebase 초기화 시간 초과')),
-          FB_INIT_TIMEOUT_MS,
-        )),
-      ]);
-      const app = appMod.initializeApp(firebaseConfig);
-      const db = fs.getFirestore(app);
-      const auth = authMod.getAuth(app);
-      let authUser = auth.currentUser;
-      let authError = null;
-      try {
-        await authMod.setPersistence(auth, authMod.browserLocalPersistence);
-        if (typeof auth.authStateReady === 'function') await auth.authStateReady();
-        authUser = auth.currentUser;
-        if (!authUser) authUser = (await authMod.signInAnonymously(auth)).user;
-      } catch (err) {
-        authError = err;
-        console.warn('[social] 익명 작성자 인증 실패 — 새 글 수정 기능을 사용할 수 없습니다.', err);
-      }
-      fb = { db, ...fs, auth, authUser, authError };
-      mode = 'firebase';
-    } catch (err) {
-      console.warn('[social] Firebase 초기화 실패 — 로컬 모드로 전환합니다.', err);
-      mode = 'local';
-    }
-    return mode;
-  })();
+  const configured = FIREBASE_ENABLED &&
+    firebaseConfig && !String(firebaseConfig.apiKey || '').startsWith('PASTE');
+  if (!configured || mode === 'firebase') return (initPromise = Promise.resolve(mode));
+  // 제한 시간을 넘긴 시도가 아직 진행 중이면 또 기다리게 하지 않는다. 끝나는 대로 connect()가 공유 모드로 올린다.
+  if (connecting && awaitingConnection) return Promise.resolve(mode);
+  let timer;
+  const attempt = Promise.race([
+    connect(),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Firebase 초기화 시간 초과')), FB_INIT_TIMEOUT_MS);
+    }),
+  ]).catch((err) => {
+    console.warn('[social] Firebase 연결 실패 — 우선 로컬 모드로 진행하고 다음 요청 때 다시 시도합니다.', err);
+    awaitingConnection = mode !== 'firebase';
+    if (initPromise === attempt) initPromise = null;
+  }).then(() => { clearTimeout(timer); return mode; });
+  initPromise = attempt;
   return initPromise;
 }
 
@@ -138,21 +170,53 @@ function publicEntry(id, value) {
 
 // 실시간 방명록 구독. 최신순 목록과 현재 브라우저의 수정 가능 여부를 반환한다.
 export function watchGuestbook(cb, onError = null) {
+  const watcher = { cb, onError, stop: () => {} };
+  guestbookWatchers.add(watcher);
+  attachGuestbookWatcher(watcher);
+  return () => { guestbookWatchers.delete(watcher); watcher.stop(); };
+}
+
+// 지금 모드에 맞는 목록에 구독을 건다. 늦게 연결되면 connect()가 다시 불러 공유 목록으로 옮긴다.
+function attachGuestbookWatcher(watcher) {
+  const { cb, onError } = watcher;
   if (mode === 'firebase') {
     const q = fb.query(fb.collection(fb.db, 'guestbook'),
       fb.orderBy('createdAt', 'desc'), fb.limit(200));
-    return fb.onSnapshot(q,
+    watcher.stop = fb.onSnapshot(q,
       (snap) => cb(snap.docs.map((d) => publicEntry(d.id, d.data()))),
       (err) => {
         console.warn('[social] 방명록 구독 오류', err);
         if (onError) { onError(err); return; }
         cb(readJSON(LS_GUEST, []).map((entry) => publicEntry(entry.id, entry)));
       });
+    return;
   }
   const notify = () => cb(readJSON(LS_GUEST, []).map((entry) => publicEntry(entry.id, entry)));
   localWatchers.add(notify);
+  watcher.stop = () => localWatchers.delete(notify);
   notify();
-  return () => localWatchers.delete(notify);
+}
+
+// 연결하지 못한 동안 이 브라우저에 보관한 글을 공유 방명록에 올린다. 올라간 글만 로컬 목록에서 지우고,
+// 실패한 글은 남겨 두었다가 다음 연결 때 다시 올린다.
+async function uploadKeptEntries() {
+  if (uploadingKept || mode !== 'firebase') return;
+  uploadingKept = true;
+  try {
+    for (const entry of readJSON(LS_GUEST, []).filter((e) => e && e.kept)) {
+      try {
+        const doc = { ...cleanEntry(entry), createdAt: fb.serverTimestamp() };
+        if (fb.authUser?.uid) doc.ownerId = fb.authUser.uid;
+        if (entry.badge === 'secret') doc.badge = 'secret';
+        await fb.addDoc(fb.collection(fb.db, 'guestbook'), doc);
+        writeJSON(LS_GUEST, readJSON(LS_GUEST, []).filter((e) => e.id !== entry.id));
+      } catch (err) {
+        console.warn('[social] 보관한 방명록 글을 올리지 못했습니다. 다음 연결 때 다시 시도합니다.', err);
+      }
+    }
+  } finally {
+    uploadingKept = false;
+  }
 }
 
 // 방명록 작성. 성공 시 저장된 엔트리 형태 반환.
@@ -179,6 +243,8 @@ export async function addGuestbookEntry({ name, school, message, badge }) {
       createdAt: Date.now(),
     };
     if (badgeVal) entry.badge = badgeVal;
+    // 연결만 실패한 상태에서 쓴 글은 표시해 두었다가 연결되면 공유 방명록에 올린다.
+    if (awaitingConnection) entry.kept = true;
     list.unshift(entry);
     writeJSON(LS_GUEST, list.slice(0, 200));
     id = entry.id;

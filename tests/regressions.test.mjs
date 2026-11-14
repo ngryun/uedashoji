@@ -151,3 +151,110 @@ test('other floor and outdoor scenery are drawn only when an opening or window c
   // 비밀 통로에서는 트인 옆면으로 1층과 하늘이 보인다.
   assert.deepEqual(look(1, -20, -6.5, Math.PI), { rooms: rooms.map(() => true), outside: true });
 });
+
+test('a covered scene is drawn only twice a second, and not at all behind the viewer', () => {
+  const body = main.slice(main.indexOf('const COVERED_FRAME_MS'), main.indexOf('// 관람 중 2초 동안'));
+  const panel = () => ({ hidden: true });
+  const context = vm.createContext({ viewerOpen: false, startShown: true,
+    galleryPanel: panel(), guestbookPanel: panel(), quizPanel: panel(), secretPanel: panel() });
+  context.startEl = { classList: { contains: name => name === 'hidden' && !context.startShown } };
+  vm.runInContext(body, context);
+  const frames = (from, ms) => {
+    let drawn = 0;
+    for (let now = from; now < from + ms; now += 16) if (context.shouldRender(now)) drawn++;
+    return drawn;
+  };
+  // 시작 화면: 페이드 시간(0.7초)이 지나면 0.5초에 한 번만 그린다.
+  frames(1000, 700);
+  assert.equal(frames(1700, 5000), 10);
+  // 입장하면 매 프레임 그린다.
+  context.startShown = false;
+  assert.equal(frames(7000, 1600), 100);
+  // 방명록 같은 전체 화면 패널도 덮인 화면으로 본다.
+  context.guestbookPanel.hidden = false;
+  frames(9000, 700);
+  assert.equal(frames(9700, 2000), 4);
+  context.guestbookPanel.hidden = true;
+  assert.equal(context.shouldRender(12000), true);
+  context.viewerOpen = true;
+  assert.equal(frames(12016, 2000), 0);
+});
+
+// 가짜 Firebase 모듈. fail을 켜 두면 불러오기가 실패한 것처럼 동작한다.
+function fakeFirebase(context) {
+  const fake = { fail: true, added: [], listeners: [], loads: 0 };
+  const fs = { getFirestore: () => ({}), collection: () => 'guestbook', query: () => 'query',
+    orderBy() {}, limit() {}, serverTimestamp: () => 'server-time',
+    onSnapshot(_, next) { fake.listeners.push(next); return () => fake.listeners.splice(fake.listeners.indexOf(next), 1); },
+    addDoc: async (_, doc) => { fake.added.push(doc); return { id: `remote-${fake.added.length}` }; } };
+  const auth = { getAuth: () => ({ currentUser: { uid: 'uid-1' }, authStateReady: async () => {} }),
+    setPersistence: async () => {}, browserLocalPersistence: {} };
+  Object.assign(context, { FIREBASE_ENABLED: true, firebaseConfig: { apiKey: 'key' }, setTimeout, clearTimeout });
+  context.loadFirebaseModules = () => {
+    fake.loads++;
+    return fake.fail ? Promise.reject(new Error('offline')) : Promise.resolve([{ initializeApp: () => ({}) }, fs, auth]);
+  };
+  return fake;
+}
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test('a failed connection is retried, and entries kept meanwhile are shared once it succeeds', async () => {
+  const { context, storage } = socialContext();
+  const fake = fakeFirebase(context);
+  assert.equal(await vm.runInContext('initSocial()', context), 'local');
+  assert.equal(vm.runInContext('isAwaitingConnection()', context), true);
+  vm.runInContext(`var seen = [], modes = []; watchGuestbook(entries => seen.push(entries));
+    onModeChange(value => modes.push(value));`, context);
+  await vm.runInContext(`addGuestbookEntry(${entry})`, context);
+  assert.equal(JSON.parse(storage.get('guest.guestbook.v1'))[0].kept, true);
+  assert.equal(vm.runInContext('seen.at(-1)[0].message', context), 'Hello world');
+
+  // 실패를 기억하지 않으므로 다음 호출이 다시 시도한다.
+  assert.equal(await vm.runInContext('initSocial()', context), 'local');
+  assert.equal(fake.loads, 2);
+  fake.fail = false;
+  assert.equal(await vm.runInContext('initSocial()', context), 'firebase');
+  await settle();
+  assert.equal(vm.runInContext('isAwaitingConnection()', context), false);
+  assert.deepEqual([...vm.runInContext('modes', context)], ['firebase']);
+  // 로컬 목록을 보던 구독은 공유 목록으로 옮겨지고, 보관한 글은 한 번만 올라간 뒤 로컬에서 지워진다.
+  assert.equal(fake.listeners.length, 1);
+  assert.deepEqual({ ...fake.added[0] },
+    { name: 'Test', school: '', message: 'Hello world', createdAt: 'server-time', ownerId: 'uid-1' });
+  assert.equal(fake.added.length, 1);
+  assert.deepEqual(JSON.parse(storage.get('guest.guestbook.v1')), []);
+  // 연결된 뒤에는 다시 불러오지 않는다.
+  assert.equal(await vm.runInContext('initSocial()', context), 'firebase');
+  assert.equal(fake.loads, 3);
+});
+
+test('a connection that outlasts the time limit still upgrades when it finishes, without making later calls wait', async () => {
+  const { context } = socialContext();
+  const fake = fakeFirebase(context);
+  let finish;
+  const modules = context.loadFirebaseModules;
+  fake.fail = false;
+  context.loadFirebaseModules = () => new Promise(resolve => { finish = () => modules().then(resolve); });
+  // 제한 시간을 곧바로 넘기게 한다.
+  context.setTimeout = fn => { queueMicrotask(fn); return 0; };
+  assert.equal(await vm.runInContext('initSocial()', context), 'local');
+  assert.equal(vm.runInContext('isAwaitingConnection()', context), true);
+  // 진행 중인 시도가 있으면 새로 기다리지 않고 바로 로컬 모드로 답한다.
+  context.setTimeout = () => { throw new Error('must not wait again'); };
+  assert.equal(await vm.runInContext('initSocial()', context), 'local');
+  finish(); await settle();
+  assert.equal(vm.runInContext('getMode()', context), 'firebase');
+  assert.equal(await vm.runInContext('initSocial()', context), 'firebase');
+});
+
+test('every site module is in the deploy list and the local server allowlist', async () => {
+  const { readdirSync } = await import('node:fs');
+  const root = new URL('../', import.meta.url);
+  const workflow = readFileSync(new URL('.github/workflows/deploy-pages.yml', root), 'utf8');
+  const copied = workflow.split('\n').find(line => line.trim().startsWith('cp index.html')).trim().split(/\s+/);
+  const server = readFileSync(new URL('tools/serve.mjs', root), 'utf8');
+  for (const file of readdirSync(root).filter(name => name.endsWith('.js'))) {
+    assert.ok(copied.includes(file), `${file} is missing from the deploy-pages.yml copy list`);
+    assert.ok(server.includes(`'/${file}'`), `${file} is missing from the tools/serve.mjs allowlist`);
+  }
+});

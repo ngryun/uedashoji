@@ -1005,7 +1005,9 @@ function buildCinema(def, roomGroup) {
   async function loadSlot(item, signal) {
     if (item.type === 'video') {
       let video = document.createElement('video');
-      const src = cinemaVideoSource(item, IS_TOUCH);
+      // 자동상영은 10초 발췌를 무음으로 보여 줄 뿐이라 PC에서도 가벼운 파일(긴 변 960px·30fps)을 쓴다.
+      // 원본(60fps, 세로는 1080×1920)은 집중 감상에서만 재생한다.
+      const src = cinemaVideoSource(item, true);
       let meta;
       try { meta = await prepareCinemaVideo(video, src, signal); }
       catch (error) {
@@ -2536,6 +2538,8 @@ const gbSecretBadge = document.getElementById('gbSecretBadge');
 let gbReturnFocus = null, gbFromStart = true, gbControlsBefore = false, gbUnsub = null;
 let gbOpenSeq = 0;
 let gbEditingId = null;
+// 공유 방명록에 연결하지 못한 채 남긴 글에 보여 주는 안내 (비밀의 방 기록과 함께 쓴다).
+const KEPT_NOTICE = '이 기기에 보관했습니다. 연결되면 자동으로 공유됩니다 · この端末に保管しました。接続でき次第、自動で共有します';
 
 function fmtTime(ms) {
   const d = new Date(ms); const p = (n) => String(n).padStart(2, '0');
@@ -2638,15 +2642,26 @@ async function openGuestbook() {
 
   await Social.initSocial();
   if (guestbookPanel.hidden || openSeq !== gbOpenSeq) return;
-  const editingNote = Social.canEditOwnEntries()
-    ? ' · 이 브라우저에서 작성한 새 글은 수정할 수 있습니다 · この端末で書いた新しい投稿は編集できます'
-    : ' · 익명 인증을 켜면 내 글을 수정할 수 있습니다 · 匿名認証を有効にすると編集できます';
-  gbMode.textContent = (Social.getMode() === 'firebase'
-    ? '모든 관람객과 실시간으로 공유됩니다 · みんなとリアルタイムで共有されます'
-    : '지금은 이 브라우저에만 저장됩니다 · この端末のみに保存中') + editingNote;
+  showGuestbookMode();
   gbUnsub = Social.watchGuestbook(renderGuestbook);
   gbSubmit.disabled = false;
 }
+
+// 저장 위치 안내. 연결만 실패한 경우에는 글이 나중에 공유된다는 점을 눈에 띄게 알린다.
+function showGuestbookMode() {
+  const waiting = Social.getMode() !== 'firebase' && Social.isAwaitingConnection();
+  const editingNote = Social.canEditOwnEntries()
+    ? ' · 이 브라우저에서 작성한 새 글은 수정할 수 있습니다 · この端末で書いた新しい投稿は編集できます'
+    : ' · 익명 인증을 켜면 내 글을 수정할 수 있습니다 · 匿名認証を有効にすると編集できます';
+  gbMode.classList.toggle('warn', waiting);
+  gbMode.textContent = waiting
+    ? '공유 방명록에 연결하지 못했습니다. 지금 남긴 글은 이 기기에 보관했다가 연결되면 자동으로 공유합니다 · 共有ゲストブックに接続できません。今の投稿はこの端末に保管し、接続でき次第、自動で共有します'
+    : (Social.getMode() === 'firebase'
+      ? '모든 관람객과 실시간으로 공유됩니다 · みんなとリアルタイムで共有されます'
+      : '지금은 이 브라우저에만 저장됩니다 · この端末のみに保存中') + editingNote;
+}
+// 늦게 연결되면 열려 있는 방명록의 안내도 공유 상태로 바꾼다. 목록은 social.js가 옮겨 준다.
+Social.onModeChange(() => { if (!guestbookPanel.hidden) showGuestbookMode(); });
 
 function closeGuestbook() {
   gbOpenSeq++;
@@ -2689,7 +2704,13 @@ guestbookForm.addEventListener('submit', async (e) => {
   }
   gbSubmit.disabled = true;
   try {
+    // 연결에 실패했던 경우 여기서 다시 시도하므로 잠시 걸릴 수 있다.
+    if (Social.getMode() !== 'firebase') {
+      gbStatus.className = '';
+      gbStatus.textContent = '방명록에 연결하는 중… · ゲストブックに接続中…';
+    }
     await Social.initSocial();
+    showGuestbookMode();
     if (gbEditingId) {
       await Social.updateGuestbookEntry(gbEditingId, { name, school, message, badge });
       endGuestbookEdit(true);
@@ -2698,8 +2719,9 @@ guestbookForm.addEventListener('submit', async (e) => {
     } else {
       await Social.addGuestbookEntry({ name, school, message, badge });
       gbMessage.value = ''; gbCount.textContent = '0 / 500';
-      gbStatus.className = '';
-      gbStatus.textContent = '남겨 주셔서 감사합니다 · ありがとうございました';
+      const kept = Social.getMode() !== 'firebase' && Social.isAwaitingConnection();
+      gbStatus.className = kept ? 'warn' : '';
+      gbStatus.textContent = kept ? KEPT_NOTICE : '남겨 주셔서 감사합니다 · ありがとうございました';
     }
   } catch (err) {
     gbStatus.className = 'warn';
@@ -2889,8 +2911,9 @@ secretForm.addEventListener('submit', async (e) => {
     await Social.initSocial();
     await Social.addGuestbookEntry({ name, school, message, badge: 'secret' });
     sfMessage.value = ''; sfCount.textContent = '0 / 500';
-    secretStatus.className = '';
-    secretStatus.textContent = '기네스북에 기록되었습니다! · 記帳しました！';
+    const kept = Social.getMode() !== 'firebase' && Social.isAwaitingConnection();
+    secretStatus.className = kept ? 'warn' : '';
+    secretStatus.textContent = kept ? KEPT_NOTICE : '기네스북에 기록되었습니다! · 記帳しました！';
   } catch (err) {
     secretStatus.className = 'warn';
     secretStatus.textContent = err.message === 'COOLDOWN'
@@ -3303,6 +3326,25 @@ function updateVisitorTraces() {
       && player.pos.z <= traceBounds.zFrom - 0.1 && player.pos.z >= traceBounds.zTo + 0.1 });
 }
 
+// 시작 화면이나 전체 화면 패널이 캔버스를 완전히 덮고 있는 동안에는 0.5초에 한 번만 그린다.
+// 아예 멈추지 않는 것은 그사이 불러온 사진과 셰이더를 미리 GPU에 올려 입장 첫 프레임이 끊기지 않게 하기 위해서다.
+const COVERED_FRAME_MS = 500;
+const COVER_FADE_MS = 700;   // 시작 화면이 다시 나타나는 0.6초 페이드 동안에는 계속 그린다.
+const coverCheck = { since: 0, last: 0 };
+function sceneCovered() {
+  return !startEl.classList.contains('hidden') || !galleryPanel.hidden || !guestbookPanel.hidden
+    || !quizPanel.hidden || !secretPanel.hidden;
+}
+function shouldRender(now) {
+  if (viewerOpen) return false; // 집중 감상 중에는 영상 재생에 GPU 여유를 준다.
+  if (!sceneCovered()) { coverCheck.since = 0; return true; }
+  if (!coverCheck.since) coverCheck.since = now;
+  if (now - coverCheck.since < COVER_FADE_MS) return true;
+  if (now - coverCheck.last < COVERED_FRAME_MS) return false;
+  coverCheck.last = now;
+  return true;
+}
+
 // 관람 중 2초 동안 프레임의 절반 이상이 25ms(40fps)보다 느리면 해상도를 0.25배씩 낮춘다.
 // 사진을 불러올 때의 짧은 끊김은 과반이 되지 않으며, 한 번 낮춘 해상도는 다시 올리지 않는다.
 const frameCheck = { start: 0, last: 0, frames: 0, slow: 0 };
@@ -3338,7 +3380,7 @@ function loop() {
   if (secretProjectionCtl) secretProjectionCtl.update();
   guestbookScreen?.update(dt, player, controlsActive && !viewerOpen);
   daisenLandscape?.update(dt, controlsActive);
-  if (!viewerOpen) { // 집중 감상 중에는 영상 재생에 GPU 여유를 준다.
+  if (shouldRender(performance.now())) {
     updateHiddenAreas();
     renderer.render(scene, camera);
   }

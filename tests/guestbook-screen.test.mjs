@@ -78,3 +78,46 @@ test('screen completes shuffled rounds and preserves the current entry on live u
   screen.update(30, {...far,pos:{x:4.5,z:12,distanceToSquared:()=>4}}, true);
   assert.equal(displayedName, 'Edited '+current);
 });
+
+test('fading between entries moves a veil on the GPU instead of repainting and re-uploading the canvas', t => {
+  let paints = 0;
+  const ctx = { fillRect(x, y, w, h) { if (w === 1536 && h === 960) paints++; }, fillText() {},
+    measureText: text => ({ width: text.length * 20 }) };
+  const previousDocument = globalThis.document, previousWindow = globalThis.window;
+  globalThis.document = { hidden: false, createElement: () => ({ getContext: () => ctx }) };
+  globalThis.window = { matchMedia: () => ({ matches: false }) };
+  t.after(() => {
+    if (previousDocument === undefined) delete globalThis.document; else globalThis.document = previousDocument;
+    if (previousWindow === undefined) delete globalThis.window; else globalThis.window = previousWindow;
+  });
+  const screen = createGuestbookScreen();
+  const far = { floor: 0, pos: { x: 0, z: 11, distanceToSquared: () => 30 } };
+  screen.setEntries(['A', 'B'].map(id => ({ id, name: id, message: 'Hello' })));
+  const uploads = screen.plane.material.map.version;
+  paints = 0;
+  // 한 글(10초)이 나타났다 사라지는 동안 60fps로 지켜본다.
+  const opacity = [];
+  for (let frame = 0; frame < 594; frame++) {
+    screen.update(1 / 60, far, true);
+    opacity.push(screen.veil.visible ? screen.veil.material.opacity : 0);
+  }
+  assert.equal(paints, 0);
+  assert.equal(screen.plane.material.map.version, uploads);
+  assert.ok(opacity[0] > 0.95 && opacity[20] > 0.4 && opacity[20] < 0.6, 'fades in over 0.7s');
+  assert.equal(Math.max(...opacity.slice(45, 555)), 0, 'the veil is not drawn while the entry is shown');
+  assert.ok(opacity[593] > 0.8 && opacity[575] > 0.4 && opacity[575] < 0.6, 'fades out before the next entry');
+  // 가림막은 본문만 덮는다: 위아래 구분선(캔버스 190·814px) 안쪽.
+  const { width, height } = screen.veil.geometry.parameters, y = screen.veil.position.y;
+  assert.ok(1.5 - (y + height / 2) > 192 / 320 && 1.5 - (y - height / 2) < 814 / 320);
+  // 좌우로는 글(캔버스 94~1436px)을 다 덮되 화면 끝(액자 안쪽 모서리)에는 닿지 않는다.
+  assert.ok(width / 2 > (768 - 94) / 320 && width < 4.8 - 0.1);
+  assert.ok(screen.veil.position.z > screen.plane.position.z);
+  // 다음 글로 넘어갈 때 한 번만 다시 그린다.
+  for (let frame = 0; frame < 30; frame++) screen.update(1 / 60, far, true);
+  assert.equal(paints, 1);
+  // 가까이 다가가 읽는 동안에는 안내 문구만 바뀌고(한 번), 가림막은 걷힌다.
+  const near = { floor: 0, pos: { x: 4.5, z: 12, distanceToSquared: () => 4 } };
+  for (let frame = 0; frame < 30; frame++) screen.update(1 / 60, near, true);
+  assert.equal(paints, 2);
+  assert.equal(screen.veil.visible, false);
+});

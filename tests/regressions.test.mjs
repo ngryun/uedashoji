@@ -96,25 +96,33 @@ test('local subscribers receive create and edit changes and can unsubscribe', as
   assert.equal(vm.runInContext('snapshots.length', context), 3);
 });
 
-test('slow computers step the rendering resolution down, brief hitches do not', () => {
+test('slow computers step the rendering resolution down, brief hitches and held-back frames do not', () => {
   const body = main.slice(main.indexOf('const frameCheck = '), main.indexOf('const clock = new THREE.Clock()'));
-  const run = (frameMs, seconds, { ratio = 1.5, hitchEvery = 0 } = {}) => {
+  const run = (frameMs, seconds, { ratio = 1.5, dpr = 2, floor = 0.75, hitchEvery = 0, cost = 30 } = {}) => {
     const renderer = { ratio, getPixelRatio() { return this.ratio; }, setPixelRatio(v) { this.ratio = v; } };
     const context = vm.createContext({ controlsActive: true, viewerOpen: false, document: { hidden: false },
-      window: { devicePixelRatio: 2 }, renderer, pixelRatioCap: ratio, Math, Object });
+      window: { devicePixelRatio: dpr }, renderer, pixelRatioCap: ratio, MIN_PIXEL_RATIO: floor, Math, Object });
     vm.runInContext(body, context);
+    // 한 장을 그리는 데 실제로 걸린 시간(ms). 실제 함수는 그려 보고 GPU가 끝나기를 기다려서 잰다.
+    let probes = 0;
+    context.frameCost = () => { probes++; return cost; };
     let now = 1000;
     for (let i = 0; now < 1000 + seconds * 1000; i++) {
       now += hitchEvery && i % hitchEvery === 0 ? 40 : frameMs;
       context.adaptResolution(now);
     }
-    return renderer.ratio;
+    return { ratio: renderer.ratio, probes };
   };
-  assert.equal(run(16.7, 10), 1.5, 'a smooth 60fps keeps 1.5x');
-  assert.equal(run(16.7, 10, { hitchEvery: 4 }), 1.5, 'occasional photo-loading hitches are ignored');
-  assert.equal(run(33, 2.5), 1.25, 'one slow window lowers one step');
-  assert.equal(run(33, 20), 1, 'never below 1x');
-  assert.equal(run(16.7, 10, { ratio: 1 }), 1);
+  assert.deepEqual(run(16.7, 10), { ratio: 1.5, probes: 0 }, 'a smooth 60fps keeps 1.5x and is never probed');
+  assert.equal(run(16.7, 10, { hitchEvery: 4 }).ratio, 1.5, 'occasional photo-loading hitches are ignored');
+  assert.equal(run(33, 2.5).ratio, 1.25, 'one slow window lowers one step');
+  assert.equal(run(33, 20).ratio, 0.75, 'a computer stops at 0.75x');
+  assert.equal(run(33, 20, { ratio: 1, dpr: 1 }).ratio, 0.75, 'a 1x monitor, where most slow computers are, steps down too');
+  assert.equal(run(33, 20, { ratio: 1.7, dpr: 3, floor: 1 }).ratio, 1, 'handheld devices never go below 1x');
+  assert.equal(run(16.7, 10, { ratio: 1, dpr: 1 }).ratio, 1);
+  // 절전 모드·30Hz 화면: 프레임은 느리게 오지만 한 장은 금방 그린다. 해상도는 그대로 두고 30초 뒤에나 다시 잰다.
+  assert.deepEqual(run(33, 20, { cost: 5 }), { ratio: 1.5, probes: 2 });
+  assert.equal(run(33, 70, { cost: 5 }).probes, 6);
 });
 
 test('other floor and outdoor scenery are drawn only when an opening or window can be in view', async () => {
@@ -132,10 +140,11 @@ test('other floor and outdoor scenery are drawn only when an opening or window c
   const daisenLandscape = { group: group(), sky: group() };
   const context = vm.createContext({ THREE, camera, rooms, player, daisenLandscape,
     challenge: { bounds: { wallX: -7.2, zS: -9.5, zN: -3.5 } },
-    stairProgressAt: () => null, WALL_H: 5, FLOOR_HEIGHT: 5.2 });
+    stairProgressAt: () => null, WALL_H: 5, FLOOR_HEIGHT: 5.2, DRAW_FLOOR_DIVIDE: -2, DRAW_FLOORS: 6 });
   vm.runInContext(`${body}
     openingBoxes.push(new THREE.Box3(new THREE.Vector3(3.2, 4.9, -83.2), new THREE.Vector3(5.6, 5.3, -75.8)));
-    windowBoxes.push(new THREE.Box3(new THREE.Vector3(8.1, 0.6, 0), new THREE.Vector3(8.3, 5, 14)));`, context);
+    windowBoxes.push(new THREE.Box3(new THREE.Vector3(8.1, 0.6, 0), new THREE.Vector3(8.3, 5, 14)));
+    var sand = outdoorGround = { visible: true }, upstairs = upperFloor = { renderOrder: 0 };`, context);
   const look = (floor, x, z, yaw, pitch = 0) => {
     player.floor = floor; player.pos.set(x, 1.7 + floor * 5.2, z);
     camera.position.copy(player.pos); camera.rotation.set(pitch, yaw, 0);
@@ -150,6 +159,13 @@ test('other floor and outdoor scenery are drawn only when an opening or window c
   assert.equal(look(0, 0, 7, -Math.PI / 2).outside, true);
   // 비밀 통로에서는 트인 옆면으로 1층과 하늘이 보인다.
   assert.deepEqual(look(1, -20, -6.5, Math.PI), { rooms: rooms.map(() => true), outside: true });
+  // 건물 밖 모래 지면도 풍경과 함께 켜고 끈다.
+  look(0, 0, -15, Math.PI / 2); assert.equal(context.sand.visible, false);
+  look(0, 0, 7, -Math.PI / 2); assert.equal(context.sand.visible, true);
+  // 2층 바닥은 보통 벽·가구 다음에 그리지만, 개구부로 아래층까지 그릴 때는 가장 먼저 그려 아래층을 가린다.
+  look(1, 0, -20, Math.PI / 2); assert.equal(context.upstairs.renderOrder, 6);
+  assert.equal(look(1, 4.4, -70, 0, -0.5).rooms[2], true); assert.equal(context.upstairs.renderOrder, -2);
+  look(0, 0, -60, 0, 0.3); assert.equal(context.upstairs.renderOrder, 6, 'seen from below it hides nothing');
 });
 
 test('a covered scene is drawn only twice a second, and not at all behind the viewer', () => {

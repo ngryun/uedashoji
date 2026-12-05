@@ -138,6 +138,8 @@ function sunlightTexture(sun, stair, mobile) {
 
 export function createLobbyFinish({ sun, stair, mobile }) {
   const concrete = concreteMaps();
+  const concreteWall = new THREE.MeshStandardMaterial({ map: concrete.color, bumpMap: concrete.height,
+    bumpScale: 0.014, roughness: 0.88, metalness: 0, envMapIntensity: 0.5 });
   const group = new THREE.Group(); group.name = 'lobby-atmosphere';
   const floor = new THREE.Mesh(new THREE.PlaneGeometry(16, 14), stoneMaterial());
   floor.rotation.x = -Math.PI / 2; floor.position.set(0, 0.007, 7); group.add(floor);
@@ -176,11 +178,10 @@ export function createLobbyFinish({ sun, stair, mobile }) {
   shadow.renderOrder = 2; group.add(shadow);
   return {
     group,
+    // 로비 콘크리트 벽은 재질 하나를 함께 쓰고, 벽 크기에 맞춘 무늬 반복 횟수만 따로 돌려준다.
+    // main.js가 그 횟수를 메시의 UV에 곱해 넣어 같은 재질의 벽을 한 번에 그린다.
     concreteMaterial(width, height) {
-      const map = concrete.color.clone(), bump = concrete.height.clone();
-      map.repeat.set(width / 3.6, height / 3.6); bump.repeat.copy(map.repeat);
-      return new THREE.MeshStandardMaterial({ map, bumpMap: bump, bumpScale: 0.014,
-        roughness: 0.88, metalness: 0, envMapIntensity: 0.5 });
+      return { material: concreteWall, repeat: [width / 3.6, height / 3.6] };
     },
     addColliders(add) {
       for (const b of LOBBY_BENCHES) add(b.x, b.z, b.width, b.length, 0);

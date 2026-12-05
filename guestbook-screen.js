@@ -43,6 +43,10 @@ export function shuffleEntries(entries, previousId = null, random = Math.random)
   return shuffled;
 }
 
+// 화면에서 글 본문이 놓이는 범위(캔버스 픽셀). 위아래 구분선 사이이며, 페이드는 이 범위만 가린다.
+// 좌우도 화면 끝에서 띄운다. 끝까지 덮으면 가림막이 4mm 앞에 있는 만큼 액자 안쪽 모서리를 살짝 넘어간다.
+const BODY_TOP = 200, BODY_BOTTOM = 806, BODY_INSET = 40;
+
 export function createGuestbookScreen() {
   const canvas = document.createElement('canvas');
   canvas.width = 1536; canvas.height = 960;
@@ -62,13 +66,23 @@ export function createGuestbookScreen() {
     new THREE.MeshBasicMaterial({ map: texture, toneMapped: false }));
   plane.position.z = 0.06;
   group.add(plane);
+  // 글이 바뀔 때의 페이드는 본문 위에 배경색 가림막을 겹쳐 GPU에서 처리한다. 예전처럼 페이드 단계마다
+  // 1536×960 캔버스를 다시 그려 올리면(한 번에 최대 17장) 로비를 걷는 동안 화면이 끊긴다.
+  const veil = new THREE.Mesh(new THREE.PlaneGeometry(4.8 - BODY_INSET / 160, (BODY_BOTTOM - BODY_TOP) / 320),
+    new THREE.MeshBasicMaterial({ color: 0xf7f3e9, transparent: true, opacity: 0, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1, toneMapped: false }));
+  veil.position.set(0, 1.5 - (BODY_TOP + BODY_BOTTOM) / 640, 0.064);
+  veil.visible = false;
+  veil.raycast = () => {};
+  group.add(veil);
   let slides = [], index = 0, elapsed = 0, paused = false, signature = '';
   let sourceEntries = [];
-  let status = 'loading', local = false, lastPaint = '';
+  let status = 'loading', local = false, painted = null;
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-  function draw(alpha = 1) {
+  function draw() {
     const slide = slides[index];
+    painted = { slide, paused };
     ctx.fillStyle = '#f7f3e9'; ctx.fillRect(0, 0, 1536, 960);
     ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
     ctx.fillStyle = '#85765c'; ctx.font = `500 23px ${font}`;
@@ -78,7 +92,6 @@ export function createGuestbookScreen() {
     ctx.fillStyle = '#7a7c70'; ctx.font = `400 26px ${font}`;
     ctx.fillText('交流の思い出', 404, 150);
     ctx.fillStyle = '#d7cdbb'; ctx.fillRect(100, 190, 1336, 2);
-    ctx.save(); ctx.globalAlpha = alpha;
     if (slide) {
       ctx.fillStyle = '#697963'; ctx.font = `400 72px ${font}`;
       ctx.fillText('“', 94, 278);
@@ -98,7 +111,6 @@ export function createGuestbookScreen() {
         : ['함께한 시간, 어떤 순간이 기억나나요?', '一緒に過ごした時間、何を覚えていますか？'];
       empty.forEach((line, i) => ctx.fillText(line, 100, 430 + i * 80));
     }
-    ctx.restore();
     ctx.fillStyle = '#d7cdbb'; ctx.fillRect(100, 814, 1336, 2);
     ctx.fillStyle = '#4f5e49'; ctx.font = `500 26px ${font}`;
     ctx.fillText('당신의 기억도 남겨 주세요 · あなたの思い出も残してください', 100, 866);
@@ -110,7 +122,7 @@ export function createGuestbookScreen() {
   draw();
 
   return {
-    group, plane,
+    group, plane, veil,
     setEntries(entries, mode = 'firebase') {
       const nextSignature = JSON.stringify(entries.map(e => [e.id, e.name, e.school, e.message]));
       local = mode === 'local'; status = 'ready';
@@ -129,7 +141,7 @@ export function createGuestbookScreen() {
         if (retained < 0) elapsed = 0;
         signature = nextSignature;
       }
-      lastPaint = ''; draw();
+      draw();
     },
     setError() { status = 'error'; if (!slides.length) draw(); },
     update(dt, player, active) {
@@ -154,8 +166,10 @@ export function createGuestbookScreen() {
       const duration = slides[index]?.duration || 10;
       const alpha = reducedMotion || paused || slides.length < 2 ? 1
         : Math.min(1, elapsed / 0.7, (duration - elapsed) / 0.7);
-      const paint = `${index}:${paused}:${Math.round(alpha * 24)}`;
-      if (paint !== lastPaint) { draw(alpha); lastPaint = paint; }
+      // 캔버스는 글이나 안내 문구가 바뀔 때만 다시 그린다.
+      if (painted.slide !== slides[index] || painted.paused !== paused) draw();
+      veil.material.opacity = 1 - alpha;
+      veil.visible = alpha < 1;
     },
   };
 }

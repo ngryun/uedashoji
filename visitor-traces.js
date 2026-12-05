@@ -249,6 +249,8 @@ export function createVisitorTraces({ rooms, mobile, storage, social, enabled = 
   const own = new Map(), remote = new Map(), watches = new Map();
   const failedRooms = new Set();
   let roomIds = [], started = false, ready = false, disposed = false, lastDraw = 0;
+  // Selecting and uploading the paths is repeated only when something that feeds it has changed.
+  let stale = true, lastSelect = 0, drawnTail, drawnLength = 0, drawnRoom = null;
   // online: others' footprints can be read. writable: mine may be saved (never on test pages).
   let online = false, writable = false, writingFailed = false, generation = 0, nickname = cleanTraceName(name);
   const unsent = new Set();
@@ -258,20 +260,21 @@ export function createVisitorTraces({ rooms, mobile, storage, social, enabled = 
     const attempt = generation; unsent.add(segment.id);
     social.saveVisitorTrace(segment, () => enabled && generation === attempt && !disposed).then(saved => {
       unsent.delete(segment.id);
-      if (saved === false) own.delete(segment.id);
+      if (saved === false) { own.delete(segment.id); stale = true; }
       writingFailed = false; status();
     }).catch(() => {
-      if (disposed || generation !== attempt) { own.delete(segment.id); unsent.delete(segment.id); return; }
+      if (disposed || generation !== attempt) { own.delete(segment.id); unsent.delete(segment.id); stale = true; return; }
       writingFailed = true; status();
     });
   };
   const recorder = createTraceRecorder({ storage, layout, name: () => nickname, startAfter,
     accept: segment => validTrace(segment, rooms, layout), onSegment(segment) {
-      own.set(segment.id, segment);
+      own.set(segment.id, segment); stale = true;
       if (writable && enabled) send(segment);
       else unsent.add(segment.id);
     } });
   const sync = () => {
+    stale = true;
     for (const [room, stop] of watches) if (!roomIds.includes(room)) {
       stop(); watches.delete(room); remote.delete(room); failedRooms.delete(room);
     }
@@ -280,8 +283,8 @@ export function createVisitorTraces({ rooms, mobile, storage, social, enabled = 
       // Install placeholder first because local adapters can deliver synchronously.
       watches.set(room, () => {});
       const stop = social.watchVisitorTraces({ room, layout }, entries => {
-        remote.set(room, entries); failedRooms.delete(room); status();
-      }, () => { remote.delete(room); failedRooms.add(room); status(); });
+        remote.set(room, entries); stale = true; failedRooms.delete(room); status();
+      }, () => { remote.delete(room); stale = true; failedRooms.add(room); status(); });
       watches.set(room, stop);
     }
   };
@@ -291,7 +294,7 @@ export function createVisitorTraces({ rooms, mobile, storage, social, enabled = 
     reset: recorder.reset,
     setName(value) { nickname = cleanTraceName(value); },
     setEnabled(value) {
-      enabled = value; generation++; recorder.reset();
+      enabled = value; generation++; recorder.reset(); stale = true;
       if (!value) { for (const id of unsent) own.delete(id); unsent.clear(); }
     },
     // A hidden tab cannot move, so the path being formed waits for the tab to return.
@@ -319,6 +322,13 @@ export function createVisitorTraces({ rooms, mobile, storage, social, enabled = 
       recorder.sample(position, room, started && enabled && active && !hidden);
       if (time - lastDraw < 50) return;
       lastDraw = time;
+      // The path being formed changes one step at a time; every step is a new object. Expiry and the
+      // 60-day fade move far too slowly to need more than a look once a minute.
+      const pending = recorder.pending, tail = pending[pending.length - 1];
+      if (!stale && tail === drawnTail && pending.length === drawnLength && recorder.pendingRoom === drawnRoom
+          && Math.abs(time - lastSelect) < 60000) return;
+      stale = false; lastSelect = time;
+      drawnTail = tail; drawnLength = pending.length; drawnRoom = recorder.pendingRoom;
       for (const [id, s] of own) if (s.expiresAt <= time) own.delete(id);
       const merged = new Map(own);
       for (const entries of remote.values()) for (const s of entries) merged.set(s.id, s);

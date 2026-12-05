@@ -120,6 +120,7 @@ export function createDaisenLandscape({ scene, camera, zEnd, mobile }) {
         }`,
     }));
   sky.name = 'daisen-distant-sky'; sky.renderOrder = 20; sky.frustumCulled = false;
+  sky.userData.dynamic = true;   // 매 프레임 카메라를 따라 움직인다 (main.js의 고정 구조물 병합에서 제외).
   // 카메라를 따라가는 먼 배경은 창가에 다가가도 커지거나 평면의 끝이 드러나지 않는다.
   // 불투명한 물체를 모두 그린 뒤 그려서 벽·지면에 가려진 픽셀은 하늘 셰이더를 계산하지 않는다.
   scene.add(sky);

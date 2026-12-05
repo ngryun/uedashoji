@@ -211,6 +211,35 @@ test('remote echo replaces the local segment, and query failures never invent vi
   c.view.setEnabled(false); c.tick(5.9); assert.equal(c.view.mesh.count, 6, 'already sent steps remain');
 });
 
+test('footprints are selected and uploaded again only when a path, the nearby rooms or the minute changes', async t => {
+  let saved;
+  const c = controller(t, { saveVisitorTrace: async s => { saved = s; return true; } });
+  const uploads = () => c.view.mesh.instanceMatrix.version;
+  c.view.start(); await flush(); c.walk(); await flush(); c.tick(5.9);
+  const settled = uploads();
+  for (let i = 0; i < 40; i++) c.tick(5.9);
+  assert.equal(uploads(), settled, 'standing still redraws nothing');
+  // Someone else's path arrives.
+  const other = { ...saved, id: 'other', points: saved.points.map(p => ({ ...p, x: p.x + 3 })) };
+  c.watched[0].cb([saved, other]); c.tick(5.9);
+  assert.equal(uploads(), settled + 1); assert.equal(c.view.mesh.count, 12);
+  c.tick(5.9); assert.equal(uploads(), settled + 1);
+  // A new step of the path being formed.
+  const before = uploads();
+  for (let z = 5.9; z > 5.1; z -= .1) c.tick(z);
+  assert.equal(c.view.mesh.count, 12, 'two paths in this room already: no third one forms');
+  assert.equal(uploads(), before);
+  c.tick(5.1, true, 1);
+  assert.equal(uploads(), before + 1, 'another floor: its own paths are drawn instead');
+  for (let z = 5; z > 4.2; z -= .1) c.tick(z, true, 1);
+  assert.equal(c.view.mesh.count, 1); assert.equal(uploads(), before + 2, 'one upload for the one new step');
+  // Expiry and fading are looked at once a minute (a tick is 60ms).
+  const quiet = uploads();
+  for (let i = 0; i < 900; i++) c.tick(4.2, false, 1);
+  assert.equal(uploads(), quiet);
+  for (let i = 0; i < 200; i++) c.tick(4.2, false, 1);
+  assert.equal(uploads(), quiet + 1);
+});
 
 test('main scene gates recording on actual control, floor and movement state', () => {
   const main = readFileSync(new URL('../main.js', import.meta.url), 'utf8');

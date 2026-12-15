@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { createGraphicsQuality } from '../graphics-quality.js';
 
 const main = readFileSync(new URL('../main.js', import.meta.url), 'utf8');
 const social = readFileSync(new URL('../social.js', import.meta.url), 'utf8')
@@ -97,29 +98,23 @@ test('local subscribers receive create and edit changes and can unsubscribe', as
 });
 
 test('slow computers step the rendering resolution down, brief hitches and held-back frames do not', () => {
-  const body = main.slice(main.indexOf('const frameCheck = '), main.indexOf('const clock = new THREE.Clock()'));
-  const run = (frameMs, seconds, { ratio = 1.5, dpr = 2, floor = 0.75, hitchEvery = 0, cost = 30 } = {}) => {
-    const renderer = { ratio, getPixelRatio() { return this.ratio; }, setPixelRatio(v) { this.ratio = v; } };
-    const context = vm.createContext({ controlsActive: true, viewerOpen: false, document: { hidden: false },
-      window: { devicePixelRatio: dpr }, renderer, pixelRatioCap: ratio, MIN_PIXEL_RATIO: floor, Math, Object });
-    vm.runInContext(body, context);
-    // 한 장을 그리는 데 실제로 걸린 시간(ms). 실제 함수는 그려 보고 GPU가 끝나기를 기다려서 잰다.
-    let probes = 0;
-    context.frameCost = () => { probes++; return cost; };
-    let now = 1000;
+  const run = (frameMs, seconds, { dpr = 2, mobile = false, hitchEvery = 0, cost = 30 } = {}) => {
+    const graphics = createGraphicsQuality('auto', mobile);
+    let probes = 0, now = 1000;
+    const measure = () => { probes++; return cost; };
     for (let i = 0; now < 1000 + seconds * 1000; i++) {
       now += hitchEvery && i % hitchEvery === 0 ? 40 : frameMs;
-      context.adaptResolution(now);
+      graphics.sample(now, measure);
     }
-    return { ratio: renderer.ratio, probes };
+    return { ratio: graphics.pixelRatio(dpr), probes };
   };
   assert.deepEqual(run(16.7, 10), { ratio: 1.5, probes: 0 }, 'a smooth 60fps keeps 1.5x and is never probed');
   assert.equal(run(16.7, 10, { hitchEvery: 4 }).ratio, 1.5, 'occasional photo-loading hitches are ignored');
-  assert.equal(run(33, 2.5).ratio, 1.25, 'one slow window lowers one step');
+  assert.equal(run(33, 2.5).ratio, 1, 'one slow window lowers one step');
   assert.equal(run(33, 20).ratio, 0.75, 'a computer stops at 0.75x');
-  assert.equal(run(33, 20, { ratio: 1, dpr: 1 }).ratio, 0.75, 'a 1x monitor, where most slow computers are, steps down too');
-  assert.equal(run(33, 20, { ratio: 1.7, dpr: 3, floor: 1 }).ratio, 1, 'handheld devices never go below 1x');
-  assert.equal(run(16.7, 10, { ratio: 1, dpr: 1 }).ratio, 1);
+  assert.equal(run(33, 20, { dpr: 1 }).ratio, 0.75, 'a 1x monitor, where most slow computers are, steps down too');
+  assert.equal(run(33, 20, { mobile: true, dpr: 3 }).ratio, 1, 'handheld devices never go below 1x');
+  assert.equal(run(16.7, 10, { dpr: 1 }).ratio, 1);
   // 절전 모드·30Hz 화면: 프레임은 느리게 오지만 한 장은 금방 그린다. 해상도는 그대로 두고 30초 뒤에나 다시 잰다.
   assert.deepEqual(run(33, 20, { cost: 5 }), { ratio: 1.5, probes: 2 });
   assert.equal(run(33, 70, { cost: 5 }).probes, 6);

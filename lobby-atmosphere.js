@@ -1,4 +1,18 @@
 import * as THREE from './lib/three.module.js';
+import { finishSurface, lobbyReflection } from './gallery-lighting.js';
+
+export function lobbyCeiling() {
+  return finishSurface(new THREE.MeshBasicMaterial({ side: THREE.BackSide }), 'lobby-ceiling', `
+    float edge = max(0.0,min(min(p.z,14.0-p.z),8.0-abs(p.x)));
+    float light = smoothstep(0.96,1.0,min(p.z,14.0-p.z));
+    float seam = lineMask(mod(p.z+1.75,3.5)-1.75,0.007);
+    outgoingLight = vec3(0.182,0.167,0.145)*(0.75+0.65*smoothstep(-7.0,8.0,p.x))
+      *(1.0-0.57*exp(-edge*3.0))*(1.0-0.4*seam);
+    outgoingLight += vec3(0.4,0.32,0.24)*bell(p.x/0.86)*light;
+    outgoingLight *= 1.0-0.65*lineMask(p.x,0.145)*light;
+    outgoingLight += vec3(2.2,1.95,1.46)*lineMask(p.x,0.11)*light;
+  `);
+}
 
 // 같은 좌표와 질감을 사용해 조명·벤치·충돌 영역이 서로 어긋나지 않게 한다.
 export const LOBBY_BENCHES = Object.freeze([
@@ -136,12 +150,32 @@ function sunlightTexture(sun, stair, mobile) {
   return tex;
 }
 
-export function createLobbyFinish({ sun, stair, mobile }) {
+export function createLobbyFinish({ sun, stair, mobile, graphicsLevel }) {
   const concrete = concreteMaps();
   const concreteWall = new THREE.MeshStandardMaterial({ map: concrete.color, bumpMap: concrete.height,
     bumpScale: 0.014, roughness: 0.88, metalness: 0, envMapIntensity: 0.5 });
   const group = new THREE.Group(); group.name = 'lobby-atmosphere';
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(16, 14), stoneMaterial());
+  finishSurface(concreteWall, 'lobby-concrete', `
+    float signLight = 0.52*bell(p.x/1.85)*bell((p.y-4.2)/1.35);
+    float ambient = 0.27+0.67*smoothstep(-5.0,8.0,p.x);
+    float edge = max(0.0,min(p.y,5.0-p.y));
+    outgoingLight *= (ambient+signLight)*(1.0-0.68*exp(-edge*3.0));
+    float sunlight = smoothstep(4.3,4.46,p.x+0.58*p.y)*smoothstep(0.15,0.25,p.y);
+    outgoingLight += sunlight*vec3(0.59,0.53,0.4)*step(0.0,p.z);
+  `);
+  const stone = finishSurface(stoneMaterial(), 'lobby-stone', `
+    float stairShade = bell((p.x-stairCenter)/1.68)*smoothstep(stairRun.x-0.8,stairRun.x+2.2,p.z)
+      * (1.0-smoothstep(stairRun.y-0.7,stairRun.y+0.5,p.z));
+    float ao = 1.0-0.6*exp(-max(p.z-0.2,0.0)*2.0)*smoothstep(1.7,2.2,abs(p.x));
+    outgoingLight *= ao*(0.29+0.63*smoothstep(-4.0,8.0,p.x));
+    ${lobbyReflection}
+    outgoingLight *= 1.0-0.69*stairShade;
+  `, {
+    graphicsLevel,
+    stairCenter: { value: (stair.xMin + stair.xMax) / 2 },
+    stairRun: { value: new THREE.Vector2(stair.zTop, stair.zBottom) },
+  }, 'uniform int graphicsLevel; uniform float stairCenter; uniform vec2 stairRun;');
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(16, 14), stone);
   floor.rotation.x = -Math.PI / 2; floor.position.set(0, 0.007, 7); group.add(floor);
   const light = new THREE.Mesh(new THREE.PlaneGeometry(16, 14), new THREE.MeshBasicMaterial({
     map: sunlightTexture(sun, stair, mobile), transparent: true, depthWrite: false, toneMapped: false,

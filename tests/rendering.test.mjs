@@ -129,12 +129,12 @@ function photoLoader() {
     canvases.push(c);
     return c;
   };
-  const context = vm.createContext({ Image, document: { createElement: canvas }, MAX_TEX: 768, Math, Promise, String,
+  const context = vm.createContext({ Image, document: { createElement: canvas }, MAX_TEX: 768, IS_TOUCH: false, Math, Promise, String,
     performance: { now: () => 0 }, setTimeout: () => 1, clearTimeout() {},
-    THREE: { SRGBColorSpace: 'srgb', CanvasTexture: class { constructor(image) { this.image = image; } } },
+    THREE: { SRGBColorSpace: 'srgb', CanvasTexture: class { constructor(image) { this.image = image; } dispose() { this.disposed = true; } } },
     fitArtworkToAspect(art, aspect) { art.pw = 1.2; art.ph = 1.2 / aspect; } });
   vm.runInContext(`${between('const loadQueue = [];', '// 영상 재생 리소스만 해제')}
-    var loader = { loadQueue, finishQueue, pumpLoads, finishLoads, active: () => activeLoads };`, context);
+    var loader = { setDetailTarget, loadQueue, finishQueue, pumpLoads, finishLoads, active: () => activeLoads };`, context);
   const art = name => ({ name, item: { thumb: `${name}.jpg` }, wanted: true, loaded: false, loading: false, queued: true,
     isVideo: false, matPad: 0.1, dayLabel: 'Day 1', idxInDay: 1, tex: null,
     plane: { material: { map: null, needsUpdate: false } } });
@@ -184,4 +184,42 @@ test('a photo walked away from while decoding frees its slot and is never compos
   await loader.settle();
   loader.finishLoads(1);
   assert.equal(next.loaded, true);
+});
+
+test('a sustained close view upgrades only one photo and restores its thumbnail on departure or failure', async () => {
+  const loader = photoLoader();
+  const art = loader.art('thumb');
+  art.item.file = 'large.jpg';
+  loader.loadQueue.push(art); loader.pumpLoads();
+  const finish = async image => {
+    image.onload(); image.finishDecode(); await loader.settle(); loader.finishLoads(1);
+  };
+  await finish(loader.images[0]);
+  const thumb = art.tex;
+  loader.setDetailTarget(art, 0);
+  assert.equal(loader.loadQueue.length, 0);
+  loader.setDetailTarget(art, 400); loader.pumpLoads();
+  assert.equal(loader.images[1].source, 'large.jpg');
+  assert.equal(art.plane.material.map, thumb);
+  await finish(loader.images[1]);
+  const detail = art.detailTex;
+  assert.equal(art.plane.material.map, detail);
+  assert.ok(detail.image.width > thumb.image.width);
+  loader.setDetailTarget(null, 800);
+  assert.equal(detail.disposed, true);
+  assert.equal(art.plane.material.map, thumb);
+  loader.setDetailTarget(art, 1200);
+  loader.setDetailTarget(art, 1600); loader.pumpLoads();
+  loader.images[2].onerror();
+  assert.equal(art.plane.material.map, thumb);
+  assert.ok(art.loaded);
+  loader.setDetailTarget(art, 2000);
+  assert.equal(loader.loadQueue.length, 0, 'failed detail request backs off');
+  loader.setDetailTarget(art, 12000); loader.pumpLoads();
+  loader.images[3].onload();
+  loader.setDetailTarget(null, 12400);
+  await loader.settle();
+  loader.finishLoads(Infinity);
+  assert.equal(loader.active(), 0);
+  assert.equal(art.plane.material.map, thumb);
 });

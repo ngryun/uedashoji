@@ -61,6 +61,13 @@
   #enterBtn:hover, #galleryBtn:hover, #autoEnterBtn:hover, #guestbookBtn:hover { background: #fff; color: #14161a; transform: translateY(-1px); }
   #enterBtn:disabled, #galleryBtn:disabled, #autoEnterBtn:disabled, #guestbookBtn:disabled { opacity: .4; cursor: wait; }
   #loadNote { font-size: 11px; color: #aaa69d; margin-top: 14px; letter-spacing: .1em; }
+  #graphicsSetting { display: flex; align-items: center; gap: 10px; margin-top: 6px;
+    font-size: 13px; color: #d8d3ca; }
+  .graphicsSelect { background: rgba(255,255,255,.07); color: #f0eee9; color-scheme: dark;
+    border: 1px solid rgba(255,255,255,.26); border-radius: 8px; padding: 7px 10px;
+    font: inherit; cursor: pointer; }
+  .graphicsSelect option { color: #f0eee9; background: #272c33; }
+  .graphicsSelect:focus-visible { outline: 3px solid #8ecbff; outline-offset: 2px; }
 
   /* ── HUD ──────────────────────────────── */
   #crosshair {
@@ -82,12 +89,17 @@
     display: none; pointer-events: none; white-space: normal;
     width: max-content; max-width: 92vw; text-align: center; line-height: 1.8;
   }
-  #floorNav {
+  #hudRight {
     position: fixed; top: calc(14px + env(safe-area-inset-top)); right: 16px; z-index: 12;
-    display: none; gap: 6px; padding: 5px; border: 1px solid rgba(255,255,255,.2);
+    display: none; gap: 8px; align-items: center;
+  }
+  body.playing #hudRight { display: flex; }
+  #graphicsHud, #floorNav {
+    border: 1px solid rgba(255,255,255,.2);
     border-radius: 999px; background: rgba(20,22,26,.5); backdrop-filter: blur(8px);
   }
-  body.playing #floorNav { display: flex; }
+  #floorNav { display: flex; gap: 6px; padding: 5px; }
+  #graphicsHud { font-size: 11.5px; padding: 8px; }
   #hudLeft {
     position: fixed; top: calc(14px + env(safe-area-inset-top)); left: 16px; z-index: 12;
     display: none; gap: 8px;
@@ -344,15 +356,22 @@
   #btnRun.on { background: rgba(120,190,255,.35); border-color: rgba(160,210,255,.8); }
   .tbtn:active { background: rgba(255,255,255,.28); }
 
-  @media (max-width: 1100px) {
+  @media (max-width: 1320px) {
     #roomLabel { top: calc(62px + env(safe-area-inset-top)); }
     #traceStatus { top: calc(100px + env(safe-area-inset-top)); }
   }
-  @media (max-width: 520px) {
-    #floorNav { top: calc(58px + env(safe-area-inset-top)); gap: 2px; padding: 3px; }
-    #floorNav button { padding: 6px 7px; font-size: 10px; }
-    #roomLabel { left: 16px; transform: none; max-width: calc(100vw - 210px);
+  @media (max-width: 940px) {
+    #hudRight { top: calc(58px + env(safe-area-inset-top)); }
+    #roomLabel { left: 16px; transform: none; max-width: calc(100vw - 418px);
       overflow: hidden; text-overflow: ellipsis; padding: 7px 9px; font-size: 10px; letter-spacing: .05em; }
+  }
+  @media (max-width: 520px) {
+    #hudRight { left: 16px; justify-content: space-between; gap: 3px; }
+    #graphicsHud { font-size: 11px; padding: 8px 4px; min-width: 0; }
+    #floorNav { gap: 2px; padding: 3px; }
+    #floorNav button { padding: 6px 7px; font-size: 10px; }
+    #roomLabel { top: calc(100px + env(safe-area-inset-top)); max-width: calc(100vw - 32px); }
+    #traceStatus { top: calc(137px + env(safe-area-inset-top)); }
     #hudLeft { max-width: calc(100vw - 32px); overflow-x: auto; }
     #hudLeft button { flex-shrink: 0; }
     #hudLeft { gap: 4px; }
@@ -360,6 +379,10 @@
     #startActions { flex-direction: column; width: min(280px, 90vw); }
     #enterBtn, #galleryBtn, #autoEnterBtn, #guestbookBtn { width: 100%; }
     #galleryGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  }
+  @media (max-width: 365px) {
+    #floorNav button { min-width: 0; padding-inline: 4px; font-size: 9px; white-space: nowrap; }
+    #graphicsHud { font-size: 10px; }
   }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
@@ -388,6 +411,14 @@
     <button id="galleryBtn" type="button" disabled>2D 사진 목록 · 写真リスト</button>
     <button id="guestbookBtn" type="button">방명록 · ゲストブック</button>
   </div>
+  <label id="graphicsSetting" hidden>3D 그래픽 · <span lang="ja">画質</span>
+    <select id="graphicsMode" class="graphicsSelect">
+      <option value="auto">자동 · 自動</option>
+      <option value="high">높음 · 高</option>
+      <option value="medium">보통 · 中</option>
+      <option value="low">낮음 · 低</option>
+    </select>
+  </label>
   <div id="traceSettings">
     <label><input id="traceToggle" type="checkbox" checked aria-describedby="traceNotice">내 발자국 남기기 · <span lang="ja">自分の足跡を残す</span></label>
     <label class="traceName">별명 · <span lang="ja">ニックネーム</span>
@@ -401,10 +432,13 @@
 <div id="crosshair" aria-hidden="true"></div>
 <div id="roomLabel" aria-live="polite"></div>
 <div id="hint" aria-live="polite"></div>
-<nav id="floorNav" aria-label="전시층 이동 · フロア移動">
-  <button type="button" data-floor="0" aria-pressed="true">1F · DAY 1–2</button>
-  <button type="button" data-floor="1" aria-pressed="false">2F · DAY 3–4</button>
-</nav>
+<div id="hudRight">
+  <select id="graphicsHud" class="graphicsSelect" aria-label="3D 그래픽 · 画質"></select>
+  <nav id="floorNav" aria-label="전시층 이동 · フロア移動">
+    <button type="button" data-floor="0" aria-pressed="true">1F · DAY 1–2</button>
+    <button type="button" data-floor="1" aria-pressed="false">2F · DAY 3–4</button>
+  </nav>
+</div>
 <div id="hudLeft">
   <button id="autoBtn" type="button" aria-pressed="false" aria-label="자동 관람 켜기·끄기 · 自動観覧のオン・オフ">▶ 자동 · 自動</button>
   <button id="guestbookHudBtn" type="button" aria-label="방명록 열기 · ゲストブックを開く">✍ 방명록 · 芳名録</button>

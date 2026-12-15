@@ -59,6 +59,8 @@ http.createServer((req, res) => {
     || pathname === '/social.js' || pathname === '/firebase-config.js'
     || pathname === '/guestbook-screen.js' || pathname === '/visitor-traces.js'
     || pathname === '/lobby-atmosphere.js'
+    || pathname === '/gallery-lighting.js'
+    || pathname === '/graphics-quality.js'
     || pathname === '/daisen-landscape.js'
     || pathname === '/cinema-playback.js'
     || pathname === '/quiz-data.js' || pathname === '/manifest.json'

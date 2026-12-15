@@ -6,7 +6,9 @@ import { SECRET_QUIZ, REWARD_VIDEO, REWARD_MOBILE_VIDEO } from './quiz-data.js';
 import { createVisitorTraces, tracePreference, saveTracePreference, traceName, saveTraceName, cleanTraceName }
   from './visitor-traces.js';
 import { createGuestbookScreen } from './guestbook-screen.js';
-import { createLobbyFinish } from './lobby-atmosphere.js';
+import { createLobbyFinish, lobbyCeiling } from './lobby-atmosphere.js';
+import { createGraphicsQuality } from './graphics-quality.js';
+import { createGalleryLighting, finishSurface } from './gallery-lighting.js';
 import { createDaisenLandscape } from './daisen-landscape.js';
 import { createCinemaPlayback, createCinemaScreen, prepareCinemaVideo, cinemaVideoSource } from './cinema-playback.js';
 
@@ -48,7 +50,7 @@ const DOOR_W = 4, DOOR_H = 3.2;
 const SPACING = 1.7;          // 작품 간격 (m)
 // 벽면에서 작품 하나가 차지하는 폭(간격 포함). 영상은 투사 화면이 넓다.
 const widthNeedOf = (it) => it.type === 'video' ? (it.w >= it.h ? 3.6 : 2.0) : SPACING;
-const MAX_TEX = IS_TOUCH ? 512 : 768;   // GPU 텍스처 최대 크기
+const MAX_TEX = IS_TOUCH ? 512 : 768;   // 일반 감상용 텍스처 크기 상한
 // 불투명 물체는 거리순이 아니라 재질이 만들어진 순서대로 그려진다. 그대로 두면 나중에 덮일 면까지 비싼 셰이더로
 // 칠하게 되므로, 넓은 면에는 그리는 순서를 정해 가려진 픽셀이 깊이 검사에서 걸러지게 한다.
 // 순서만 바꾸는 것이라 화면은 달라지지 않는다.
@@ -107,14 +109,15 @@ const biDay = (label) => label.replace(/\(([일월화수목금토])\)/, (_, d) =
 /* ═══════════════════ 기본 셋업 ═══════════════════ */
 const app = document.getElementById('app');
 let renderer = null;
-// 고해상도 화면도 1.5배(모바일 1.7배)까지만 그린다. 느린 컴퓨터는 adaptResolution이 더 낮춘다.
-let pixelRatioCap = IS_TOUCH ? 1.7 : 1.5;
-// 화면 배율이 1배인 모니터(저사양 PC 대부분)는 처음부터 1배라 1배에서 멈추면 낮출 여지가 없다. PC는 0.75배까지
-// 내려간다. 휴대 기기는 화면이 작고 배율이 높아 1배 아래로는 글씨가 뭉개지므로 1배에서 멈춘다.
-const MIN_PIXEL_RATIO = IS_TOUCH ? 1 : 0.75;
+const GRAPHICS_KEY = 'museum.graphics.v1';
+let graphicsPreference;
+try { graphicsPreference = localStorage.getItem(GRAPHICS_KEY); } catch {}
+const graphics = createGraphicsQuality(graphicsPreference, IS_TOUCH);
+// 같은 uniform을 공유해 전시실, 로비, 창밖 풍경을 한 프레임에 전환한다.
+const graphicsLevel = { value: graphics.level };
 try {
   renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, pixelRatioCap));
+  renderer.setPixelRatio(graphics.pixelRatio(window.devicePixelRatio));
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -163,6 +166,8 @@ scene.add(sun);
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
+  graphics.pause();
+  updatePixelRatio();
   renderer?.setSize(window.innerWidth, window.innerHeight);
 });
 
@@ -234,6 +239,13 @@ const floorTex = makeFloorTexture();
 // 같은 방의 콘크리트 벽을 한 번에 그릴 수 있게 한다. 예전에는 벽마다 재질과 텍스처 사본을 따로 만들었다.
 const concreteMaterial = new THREE.MeshStandardMaterial({
   map: concreteTex, roughness: 0.8, metalness: 0.03, envMapIntensity: 0.55 });
+finishSurface(concreteMaterial, 'concrete-reveal', `
+  float h = p.y >= ${FLOOR_HEIGHT} ? p.y - ${FLOOR_HEIGHT} : p.y;
+  float signLight = bell(p.x/1.85)*bell((h-4.05)/1.45);
+  float ambient = p.z > 0.0 ? 0.54 + 0.38*smoothstep(-5.0,8.0,p.x) : 0.31;
+  outgoingLight *= (ambient + 0.84*signLight) *
+    (1.0-0.64*exp(-max(0.0,min(h, ${WALL_H.toFixed(2)}-h))*3.0));
+`);
 function concreteMat(repeatX, repeatY) {
   return { material: concreteMaterial, repeat: [repeatX, repeatY] };
 }
@@ -247,11 +259,13 @@ function finishMesh(geometry, finish) {
   mesh.renderOrder = DRAW_AFTER_INTERIOR;
   return mesh;
 }
-const whiteWallMat = new THREE.MeshStandardMaterial({ color: 0xf1efe9, roughness: 0.93, envMapIntensity: 0.9 });
-// 동쪽 유리창. 예전에는 6cm 두께 상자의 앞뒤 면(불투명도 0.14 두 겹)이 화면 가득 두 번 칠해졌다.
-// 같은 색이 나오는 한 겹(1 − 0.86² ≈ 0.26)으로 그려 창을 바라볼 때의 칠하기 비용을 절반으로 줄인다.
-const glassMat = new THREE.MeshPhysicalMaterial({ color: 0xdfeef2, transparent: true, opacity: 1 - 0.86 ** 2,
+// 유리 한 겹만 그리고 비스듬히 바라볼 때 실내 환경맵의 반사가 짙어지게 한다.
+const glassMat = new THREE.MeshPhysicalMaterial({ color: 0xdfeef2, transparent: true, opacity: 0.13,
   roughness: 0.05, metalness: 0, side: THREE.DoubleSide, forceSinglePass: true });
+finishSurface(glassMat, 'window-reflection', `
+  float grazing = 1.0-abs(normalize(cameraPosition-p).x);
+  diffuseColor.a += 0.45*grazing*grazing;
+`);
 function glassPane(length, height) {
   const pane = new THREE.Mesh(new THREE.PlaneGeometry(length, height), glassMat);
   pane.rotation.y = Math.PI / 2;   // 동쪽 벽면에 세운다
@@ -274,21 +288,21 @@ const vGradTex = alphaGradTex((g, c) => {
   gr.addColorStop(0, 'rgba(0,0,0,.42)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
   g.fillStyle = gr; g.fillRect(0, 0, c.width, c.height);
 });
-// 중앙이 진한 방사형 (액자 드롭섀도·가구 접지 그림자)
+// 가구 접지 그림자
 const rGradTex = alphaGradTex((g, c) => {
   const gr = g.createRadialGradient(32, 32, 4, 32, 32, 32);
   gr.addColorStop(0, 'rgba(0,0,0,.5)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
   g.fillStyle = gr; g.fillRect(0, 0, c.width, c.height);
 });
-// 조명 글로우 (중앙이 밝은 방사형 백색)
-const glowTex = alphaGradTex((g, c) => {
-  const gr = g.createRadialGradient(32, 32, 2, 32, 32, 32);
-  gr.addColorStop(0, 'rgba(255,253,246,.55)'); gr.addColorStop(1, 'rgba(255,253,246,0)');
-  g.fillStyle = gr; g.fillRect(0, 0, c.width, c.height);
-});
-const glowMat = new THREE.MeshBasicMaterial({ map: glowTex, transparent: true, depthWrite: false, toneMapped: false, blending: THREE.AdditiveBlending });
 const aoMat = new THREE.MeshBasicMaterial({ map: vGradTex, transparent: true, depthWrite: false, toneMapped: false });
-const shadowMat = new THREE.MeshBasicMaterial({ map: rGradTex, transparent: true, depthWrite: false, toneMapped: false, opacity: 0.8 });
+const furnitureShadow = new THREE.MeshBasicMaterial({ map: rGradTex, transparent: true, depthWrite: false, toneMapped: false, opacity: 0.8 });
+// 그림자 면의 크기는 액자의 1.45배다. 사진 비율이 바뀌면 액자와 함께 늘어난다.
+const shadowMat = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, toneMapped: false,
+  map: alphaGradTex(g => {
+    g.fillStyle = 'rgba(22,17,12,.48)';
+    g.filter = 'blur(2px)';
+    g.fillRect(10, 10, 44, 44);
+  }) });
 
 // 벽 밑 AO (벽면에 세로로)
 function aoWall(cx, cz, len, rotY, h = 0.6, yBase = 0) {
@@ -631,6 +645,26 @@ function placeArtwork(art, slot) {
 const loadQueue = [];
 const finishQueue = [];   // 디코딩까지 끝나 합성만 남은 사진
 let activeLoads = 0;
+// 가까이서 정면으로 보는 한 장만 고화질로 올린다. 기존 썸네일은 남겨 시선을 옮기거나
+// 원본 로딩이 실패해도 빈 액자가 나타나지 않게 한다.
+let detailTarget = null;
+function setDetailTarget(next, now) {
+  if (next !== detailTarget && detailTarget) {
+    detailTarget.cancelLoad?.();
+    if (detailTarget.detailTex) {
+      detailTarget.plane.material.map = detailTarget.tex;
+      detailTarget.detailTex.dispose();
+      detailTarget.detailTex = null;
+    }
+  }
+  const stable = next === detailTarget;
+  detailTarget = next;
+  if (next && stable && !next.detailTex && !next.loading && !next.queued
+      && (!next.retryAt || now >= next.retryAt)) {
+    next.queued = true;
+    loadQueue.push(next);
+  }
+}
 // 걷는 동안에는 한 프레임에 한 장씩만 합성해 GPU에 올린다. 캐시에 있던 사진이 한꺼번에 도착해도
 // 한 프레임에 몰리지 않는다. 화면이 가려져 있을 때는 기다릴 까닭이 없으므로 모두 처리한다.
 function finishLoads(max) {
@@ -648,7 +682,8 @@ function pumpLoads() {
   while (activeLoads < 4 && loadQueue.length) {
     const art = loadQueue.shift();
     art.queued = false;
-    if (art.loaded || art.loading || !art.wanted) continue;
+    const detail = art === detailTarget && art.loaded;
+    if ((art.loaded && !detail) || art.loading || !art.wanted) continue;
     art.loading = true; activeLoads++;
     let settled = false;
     const settle = () => {
@@ -678,11 +713,12 @@ function pumpLoads() {
     const finish = () => {
       if (!settle()) return;
       art.cancelLoad = null;
-      if (!art.wanted) { pumpLoads(); return; }
+      if (!art.wanted || (detail && art !== detailTarget)) { pumpLoads(); return; }
       // manifest의 메타데이터가 아니라 브라우저가 실제로 디코딩한 크기에 액자를 맞춘다.
-      fitArtworkToAspect(art, img.naturalWidth / img.naturalHeight);
+      if (!detail) fitArtworkToAspect(art, img.naturalWidth / img.naturalHeight);
       // 다운스케일 + 매트/캡션 합성
-      const ratio = Math.min(1, MAX_TEX / Math.max(img.width, img.height));
+      const limit = detail ? (IS_TOUCH ? 896 : 1280) : MAX_TEX;
+      const ratio = Math.min(1, limit / Math.max(img.width, img.height));
       const iw = Math.round(img.width * ratio), ih = Math.round(img.height * ratio);
       const padX = Math.round(iw * art.matPad / art.pw);
       const padY = Math.round(ih * art.matPad / art.ph);
@@ -705,7 +741,12 @@ function pumpLoads() {
       const tex = new THREE.CanvasTexture(c);
       tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
       releaseCanvasAfterUpload(tex);
-      art.tex = tex; art.loaded = true; art.lastUsed = performance.now();
+      if (detail) art.detailTex = tex;
+      else {
+        art.tex = tex;
+        art.thumbSize = Math.max(iw, ih);
+      }
+      art.loaded = true; art.lastUsed = performance.now();
       if (!art.isVideo) {
         art.plane.material.map = tex;
       } else if (!art.video) {
@@ -725,7 +766,7 @@ function pumpLoads() {
       pumpLoads();
     };
     // 영상은 mp4를 <img>로 읽을 수 없으므로 반드시 썸네일만 사용한다.
-    img.src = art.isVideo ? art.item.thumb : (art.item.thumb || art.item.file);
+    img.src = detail ? art.item.file : art.item.thumb || (art.isVideo ? '' : art.item.file);
   }
 }
 // 영상 재생 리소스만 해제 — 포스터가 있으면 대기 화면으로 되돌린다.
@@ -748,6 +789,7 @@ function releaseVideoPlayback(art) {
 }
 
 function unloadArt(art) {
+  if (detailTarget === art) setDetailTarget(null);
   if (art.isVideo) releaseVideoPlayback(art);
   art.plane.material.map = placeholderTex;
   art.plane.material.color.setHex(0xffffff);
@@ -828,6 +870,10 @@ function buildStaircase(stair) {
   const rise = FLOOR_HEIGHT / steps;
   const centerX = (stair.xMin + stair.xMax) / 2;
   const stepMat = new THREE.MeshStandardMaterial({ color: 0xd8d5ce, roughness: 0.72, metalness: 0.03 });
+  if (stair === PRIMARY_STAIR) finishSurface(stepMat, 'sunlit-stairs', `
+    float sunlit = smoothstep(5.05,5.16,p.x+p.y*0.40);
+    outgoingLight *= 0.38+0.79*sunlit;
+  `);
 
   // 뜬 계단: 얇은 디딤판 + 양옆 경사 보(스트링거)만 남겨 계단 아래가 트여 보이게 한다.
   const treadT = 0.09;
@@ -1357,7 +1403,7 @@ function buildStandee(x, z, floor, faceX, faceZ, charHeight = 1.5) {
   strut.position.set(0, charHeight * 0.38, -0.17);
   strut.rotation.x = -0.26; group.add(strut);
   // 바닥 접지 그림자
-  const shadow = new THREE.Mesh(new THREE.PlaneGeometry(planeW * 0.92, baseR * 2.5), shadowMat);
+  const shadow = new THREE.Mesh(new THREE.PlaneGeometry(planeW * 0.92, baseR * 2.5), furnitureShadow);
   shadow.rotation.x = -Math.PI / 2; shadow.position.set(0, 0.006, 0.05);
   shadow.renderOrder = 2; group.add(shadow);
 
@@ -1437,6 +1483,7 @@ function buildMuseum(manifest) {
   }
 
   /* ── 층별 바닥과 2층 슬래브 ── */
+  const lighting = [];
   for (const defs of floorDefs) {
     const yBase = defs[0].elevation;
     const zEnd = defs[defs.length - 1].zTo;
@@ -1446,6 +1493,7 @@ function buildMuseum(manifest) {
     const floorMat = new THREE.MeshStandardMaterial({
       map: floorTexI, roughness: 0.3, metalness: 0.06, envMapIntensity: 0.85,
     });
+    lighting.push(createGalleryLighting(defs.filter(d => d.type === 'hall'), floorMat, WALL_H, IS_TOUCH, graphicsLevel));
     if (defs[0].floor === 1) upperFloorMaterial = floorMat;
     const fullZMin = zEnd - 4, fullZMax = 18;
     const openings = stairways.map(stairOpening);
@@ -1496,13 +1544,10 @@ function buildMuseum(manifest) {
     scene.add(roomGroup);
     def.group = roomGroup;
 
-    const isCinema = def.type === 'cinema';
-    const isEntrance = def.type === 'lobby' && !def.upper;
-    // 1층의 각 방 천장에는 겹치는 계단실 개구부를 남긴다. 시어터는 어두운 천장.
-    const ceilMat = isEntrance
-      ? new THREE.MeshStandardMaterial({ color: 0xc7c4bb, roughness: 0.95,
-        side: THREE.BackSide, envMapIntensity: 0.6, emissive: 0x948b7b, emissiveIntensity: 0.12 })
-      : new THREE.MeshBasicMaterial({ color: isCinema ? 0x14151a : 0xdedcd7, side: THREE.BackSide });
+    const gallery = def.type === 'hall' ? lighting[def.floor] : null;
+    // 1층 천장은 계단실 개구부를 비운다. 로비와 전시실은 천장 재질에 조명까지 합친다.
+    const ceilMat = gallery?.ceiling ?? (def.type === 'lobby' ? lobbyCeiling()
+      : new THREE.MeshBasicMaterial({ color: 0x14151a, side: THREE.BackSide }));
     const xEdge = W / 2 + T;
     const ceilingOpenings = def.floor === 0 ? stairways.map(stairOpening) : [];
     const ceilingRects = rectsAroundOpenings(-xEdge, xEdge, zTo, zFrom, ceilingOpenings);
@@ -1513,24 +1558,11 @@ function buildMuseum(manifest) {
       ceil.renderOrder = DRAW_FLOOR_DIVIDE;   // 1층에서는 개구부 밖의 2층을 가린다
       scene.add(ceil);
     }
-    if (!isCinema) {
-      // 천장 조명 스트립 (자체발광)
-      const strip = new THREE.Mesh(new THREE.PlaneGeometry(isEntrance ? 0.22 : 0.8, L - 2),
-        new THREE.MeshBasicMaterial({ color: isEntrance ? 0xfff1da : 0xffffff, toneMapped: false }));
-      strip.rotation.x = Math.PI / 2; strip.position.set(0, yBase + WALL_H - 0.05, cz);
-      scene.add(strip);
-      const stripGlow = isEntrance ? glowMat.clone() : glowMat;
-      if (stripGlow !== glowMat) stripGlow.opacity = 0.22;
-      const glow = new THREE.Mesh(new THREE.PlaneGeometry(4.5, L - 2), stripGlow);
-      glow.rotation.x = Math.PI / 2; glow.position.set(0, yBase + WALL_H - 0.28, cz);
-      glow.renderOrder = 3; scene.add(glow);
-    }
-
     if (def.type === 'cinema') {
       buildCinema(def, roomGroup);
     } else if (def.type === 'lobby') {
       const finish = def.upper ? null : createLobbyFinish({ sun: sun.position,
-        stair: PRIMARY_STAIR, mobile: IS_TOUCH });
+        stair: PRIMARY_STAIR, mobile: IS_TOUCH, graphicsLevel });
       const lobbyConcrete = (width, height) => finish
         ? finish.concreteMaterial(width, height) : concreteMat(width / 4, height / 4);
       if (finish) {
@@ -1578,7 +1610,7 @@ function buildMuseum(manifest) {
 
       if (!def.upper) {
         daisenLandscape = createDaisenLandscape({ scene, camera,
-          zEnd: floorDefs[0][floorDefs[0].length - 1].zTo, mobile: IS_TOUCH });
+          zEnd: floorDefs[0][floorDefs[0].length - 1].zTo, mobile: IS_TOUCH, graphicsLevel });
 
         // 마스코트 입간판 — 입장하는 관람객을 맞이하도록 로비에 세운다.
         buildStandee(-3.4, zFrom - 7, def.floor, 1, zFrom - 2.5, 1.5);
@@ -1590,6 +1622,7 @@ function buildMuseum(manifest) {
       if (def.floor === 0) spawnPoint = floorSpawnPoints[0].clone();
     } else {
       // 전시실 좌우 외벽 — 칸막이 벽 중심선까지만 (끝면이 칸막이 내부에 묻히도록, z-fighting 방지)
+      const whiteWallMat = gallery.wall;
       const defs = floorDefs[def.floor];
       const extS = (def === defs[defs.length - 1]) ? 0.3 : 0;
       wallBox(-W / 2 - T / 2, yBase + WALL_H / 2, cz - extS / 2, T, WALL_H, L + extS,
@@ -1637,10 +1670,11 @@ function buildMuseum(manifest) {
             darkMat, false, def.floor);
         }
         // 외부: 수면과 다이센 배경 (로비 앞 풍경의 연장)
-        const bayWater = new THREE.Mesh(new THREE.PlaneGeometry(26, bayLen + 10),
-          new THREE.MeshStandardMaterial({ color: 0xb9d3da, roughness: 0.04, metalness: 0.85, envMapIntensity: 1.3 }));
+        const pool = daisenLandscape.water;
+        const poolEdge = pool.position.x - pool.geometry.parameters.width / 2;
+        const bayWater = new THREE.Mesh(new THREE.PlaneGeometry(poolEdge - W / 2, bayLen + 10), pool.material);
         bayWater.rotation.x = -Math.PI / 2;
-        bayWater.position.set(W / 2 + 14, 0.06, bayCz);
+        bayWater.position.set((W / 2 + poolEdge) / 2, pool.position.y, bayCz);
         // 창턱(외벽)에 가려지는 부분이 있어 외벽 다음에, 밑에 깔린 바닥·연못·둔덕을 가리므로 그보다는 먼저 그린다.
         bayWater.renderOrder = DRAW_AFTER_INTERIOR;
         scene.add(bayWater);
@@ -1698,7 +1732,7 @@ function buildMuseum(manifest) {
           const leg = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.375, 0.08), darkMat);
           leg.position.set(0, yBase + 0.1875, cz + dz); scene.add(leg);
         }
-        const bShadow = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 3.4), shadowMat);
+        const bShadow = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 3.4), furnitureShadow);
         bShadow.rotation.x = -Math.PI / 2; bShadow.position.set(0, yBase + 0.006, cz);
         bShadow.renderOrder = 2; scene.add(bShadow);
         addCollider(0, cz, 0.55, 2.6, def.floor);
@@ -1810,6 +1844,9 @@ function buildMuseum(manifest) {
     adoptRoomObjects(def, firstChild);
     rooms.push(def);
   }
+
+  lighting[0].install(artworks, stairways.map(stairOpening));
+  lighting[1].install(artworks, []);
 
   /* ── 각 층의 방 사이 칸막이와 북쪽 끝벽 ── */
   for (const defs of floorDefs) {
@@ -2126,6 +2163,38 @@ if (IS_TOUCH) {
   renderer?.domElement.addEventListener('touchend', endTouch, { passive: true });
   renderer?.domElement.addEventListener('touchcancel', endTouch, { passive: true });
 }
+
+/* ── 3D 그래픽 설정 ── */
+const graphicsMode = document.getElementById('graphicsMode');
+const graphicsHud = document.getElementById('graphicsHud');
+for (const option of graphicsMode.options) {
+  graphicsHud.add(new Option('3D ' + option.textContent, option.value));
+}
+document.getElementById('graphicsSetting').hidden = !renderer;
+
+function updatePixelRatio() {
+  const ratio = graphics.pixelRatio(window.devicePixelRatio);
+  if (renderer && renderer.getPixelRatio() !== ratio) renderer.setPixelRatio(ratio);
+}
+function applyGraphics() {
+  graphicsLevel.value = graphics.level;
+  if (graphics.level === 0) setDetailTarget(null);
+  updatePixelRatio();
+  const name = graphicsMode.querySelector(`option[value="${graphics.name}"]`).textContent;
+  graphicsHud.options[0].textContent = `3D 자동 · 自動 (${name})`;
+  graphicsMode.value = graphicsHud.value = graphics.mode;
+  graphicsHud.title = `3D 그래픽 · 画質 — ${name}`;
+}
+for (const control of [graphicsMode, graphicsHud]) {
+  control.addEventListener('change', () => {
+    graphics.select(control.value);
+    try { localStorage.setItem(GRAPHICS_KEY, graphics.mode); } catch {}
+    applyGraphics();
+    if (control === graphicsHud) control.blur();
+  });
+}
+applyGraphics();
+document.addEventListener('visibilitychange', () => graphics.pause());
 
 /* ── 방문 발자국 설정: 2D 모드에서도 선택을 유지한다. ── */
 let tracePreferences;
@@ -3152,10 +3221,13 @@ function adoptRoomObjects(def, firstChild) {
   for (const obj of scene.children.slice(firstChild)) if (!keep.has(obj)) def.group.add(obj);
 }
 
-function updateHiddenAreas() {
+function updateViewFrustum() {
   camera.updateMatrixWorld();
   viewFrustum.setFromProjectionMatrix(
     viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+}
+function updateHiddenAreas() {
+  updateViewFrustum();
   const onStairs = stairProgressAt(player.pos.x, player.pos.z) !== null;
   // 비밀 통로는 발판 아래 옆면이 트여 있어 1층 외벽과 하늘이 보인다.
   const b = challenge.bounds;
@@ -3197,6 +3269,25 @@ function roomIndexAt(z, floor) {
   return best;
 }
 let lastRoomCheck = 0;
+function closePhoto() {
+  if (graphics.level === 0 || !controlsActive || viewerOpen || document.hidden || navigator.connection?.saveData) return null;
+  const direction = camera.getWorldDirection(new THREE.Vector3());
+  if (Math.abs(direction.x) < 0.65) return null;
+  const delta = new THREE.Vector3();
+  const focalPixels = renderer.domElement.height / (2 * Math.tan(camera.fov * Math.PI / 360));
+  for (const art of artworks) {
+    if (!art.loaded || art.isVideo || art.roomIdx !== currentRoomIdx || !art.item.thumb
+        || art.distanceFromPlayer > 1.65 || Math.sin(art.group.rotation.y) * direction.x >= 0) continue;
+    delta.subVectors(art.pos, camera.position);
+    // 시선이 액자를 통과하고, 사진이 화면에서 썸네일보다 커질 때만 원본이 필요하다.
+    const depth = delta.x / direction.x;
+    if (depth <= 0 || focalPixels * art.maxDim / depth <= art.thumbSize) continue;
+    delta.addScaledVector(direction, -depth);
+    if (Math.abs(delta.z) <= art.w / 2 && Math.abs(delta.y) <= art.h / 2) return art;
+  }
+  return null;
+}
+
 function updateRooms(now) {
   if (now - lastRoomCheck < 400) return;
   lastRoomCheck = now;
@@ -3204,20 +3295,30 @@ function updateRooms(now) {
   currentRoomIdx = roomIndexAt(player.pos.z, player.floor);
   roomLabelEl.textContent = rooms[currentRoomIdx] ? rooms[currentRoomIdx].label : '';
 
-  for (const art of artworks) art.distanceFromPlayer = art.pos.distanceTo(player.pos);
+  // 세로로 긴 화면은 복도 정면을 보면 가까운 양쪽 벽이 모두 시야 밖이다.
+  // 눈앞의 작품은 먼저 확보하고, 그다음 현재 방에서 실제로 보이는 먼 액자를 채운다.
+  updateViewFrustum();
+  const bounds = new THREE.Sphere();
+  for (const art of artworks) {
+    art.distanceFromPlayer = art.pos.distanceTo(player.pos);
+    bounds.set(art.pos, Math.hypot(art.w, art.h) / 2);
+    art.inView = art.roomIdx === currentRoomIdx && art.distanceFromPlayer <= ART_VISIBLE_DISTANCE
+      && (player.pos.x - art.pos.x) * Math.sin(art.group.rotation.y) > 0 && viewFrustum.intersectsSphere(bounds);
+    art.loadPriority = art.inView || art.distanceFromPlayer < 6 ? 0 : 1;
+  }
   const loadTargets = new Set(artworks
     .filter(art => (!art.isVideo || art.item.thumb)
       && art.floor === player.floor
       && Math.abs(art.roomIdx - currentRoomIdx) <= 1
-      && art.distanceFromPlayer <= ART_LOAD_DISTANCE)
-    .sort((a, b) => a.distanceFromPlayer - b.distanceFromPlayer)
+      && (art.distanceFromPlayer <= ART_LOAD_DISTANCE || art.inView))
+    .sort((a, b) => a.loadPriority - b.loadPriority || a.distanceFromPlayer - b.distanceFromPlayer)
     .slice(0, MAX_LOADED_PHOTOS));
 
   for (const art of artworks) {
     const nearRoom = art.floor === player.floor && Math.abs(art.roomIdx - currentRoomIdx) <= 1;
     const distance = art.distanceFromPlayer;
     const shouldLoad = loadTargets.has(art);
-    const shouldKeep = nearRoom && distance <= ART_KEEP_DISTANCE;
+    const shouldKeep = shouldLoad || (nearRoom && distance <= ART_KEEP_DISTANCE);
     art.loadTarget = shouldLoad;
     art.wanted = art.isVideo ? shouldKeep : (shouldLoad || (art.loaded && shouldKeep));
     if (art.loaded && shouldKeep) art.lastUsed = now;
@@ -3232,8 +3333,8 @@ function updateRooms(now) {
     const visible = nearRoom && distance <= ART_VISIBLE_DISTANCE;
     setArtVisible(art, visible);
   }
-  // 가까운 것부터 로드 (현재 방 우선)
-  loadQueue.sort((a, b) => a.pos.distanceToSquared(player.pos) - b.pos.distanceToSquared(player.pos));
+  loadQueue.sort((a, b) => a.loadPriority - b.loadPriority || a.distanceFromPlayer - b.distanceFromPlayer);
+  setDetailTarget(closePhoto(), now);
   pumpLoads();
   enforcePhotoBudget();
 
@@ -3538,13 +3639,7 @@ function shouldRender(now) {
   return true;
 }
 
-// 관람 중 2초 동안 프레임의 절반 이상이 25ms(40fps)보다 느리면 해상도를 0.25배씩 낮춘다.
-// 사진을 불러올 때의 짧은 끊김은 과반이 되지 않으며, 한 번 낮춘 해상도는 다시 올리지 않는다.
-const frameCheck = { start: 0, last: 0, frames: 0, slow: 0, skipUntil: 0 };
-// 절전 모드나 30Hz 화면에서는 브라우저가 프레임을 일부러 늦춘다. 그럴 때 해상도를 낮추면 흐려지기만 한다.
-// 한 장을 그려 GPU가 끝낼 때까지 실제로 걸린 시간이 60분의 1초보다 짧으면 느린 까닭이 그리기에 있지 않으므로
-// 해상도를 그대로 둔다.
-const FAST_FRAME_MS = 16;
+// 관람 중 2초 동안의 프레임 속도와 실제 렌더링 비용을 함께 확인한다.
 function frameCost() {
   const gl = renderer.getContext(), pixel = new Uint8Array(4);
   const started = performance.now();
@@ -3552,33 +3647,19 @@ function frameCost() {
   gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);   // 밀린 그리기 명령이 끝나야 돌아온다
   return performance.now() - started;
 }
-function adaptResolution(now) {
-  if (!controlsActive || viewerOpen || document.hidden || now < frameCheck.skipUntil
-      || renderer.getPixelRatio() <= MIN_PIXEL_RATIO) {
-    frameCheck.start = 0; return;
+function adaptGraphics(now) {
+  if (graphics.mode !== 'auto') return;
+  if (!controlsActive || viewerOpen || document.hidden || sceneCovered()) {
+    graphics.pause();
+    return;
   }
-  if (!frameCheck.start) Object.assign(frameCheck, { start: now, last: now, frames: 0, slow: 0 });
-  const frame = now - frameCheck.last;
-  frameCheck.last = now;
-  if (frame > 250) { frameCheck.start = 0; return; } // 탭 전환·알림창 같은 멈춤은 세지 않는다.
-  frameCheck.frames++;
-  if (frame > 25) frameCheck.slow++;
-  if (now - frameCheck.start < 2000) return;
-  if (frameCheck.slow * 2 > frameCheck.frames) {
-    // 앞서 보낸 프레임이 아직 밀려 있으면 그만큼 길게 재어지므로 두 번 재고 짧은 쪽을 쓴다.
-    if (Math.min(frameCost(), frameCost()) < FAST_FRAME_MS) frameCheck.skipUntil = now + 30000;
-    else {
-      pixelRatioCap = Math.max(MIN_PIXEL_RATIO, renderer.getPixelRatio() - 0.25);
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio, pixelRatioCap));
-    }
-  }
-  frameCheck.start = 0;
+  if (graphics.sample(now, frameCost)) applyGraphics();
 }
 
 const clock = new THREE.Clock();
 function loop() {
   requestAnimationFrame(loop);
-  adaptResolution(performance.now());
+  adaptGraphics(performance.now());
   const dt = Math.min(clock.getDelta(), 0.05);
   updatePlayer(dt);
   updateChallenge();

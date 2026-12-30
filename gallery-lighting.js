@@ -71,6 +71,8 @@ const galleryGLSL = `
   // 두 전시실은 남쪽부터 순서대로 이어진다. 각 방의 남·북 끝과 가벽 유무.
   uniform vec3 southRoom;
   uniform vec3 northRoom;
+  // 1층 Day 2 동쪽 파노라마 창 범위(zMin, zMax). 창이 없으면 x > y로 비활성화.
+  uniform vec2 dayWindow;
   vec3 hallAt(float z) { return z > southRoom.y ? southRoom : northRoom; }
   vec4 lampAt(float z) { return texture2D(lamps, vec2(-z / floorLength, 0.5)) * 3.0; }
 `;
@@ -85,12 +87,17 @@ const wallLight = `
   float dist = isDivider ? (p.x < 0.0 ? lamp.g : lamp.b) : (p.x < 0.0 ? lamp.r : lamp.a);
   if (graphicsLevel == 0) {
     float beam = (1.0-smoothstep(0.0,1.12,dist)) * (1.0-smoothstep(0.0,2.9,abs(h-2.1)));
-    outgoingLight = vec3(0.17,0.16,0.15) + vec3(0.44,0.37,0.28)*beam;
+    outgoingLight = vec3(0.17,0.16,0.15) + vec3(0.45,0.38,0.29)*beam;
   } else {
-    float beam = bell(dist / (1.11 - 0.15*h)) * bell((h-2.3)/1.63);
+    float beam = bell(dist / (1.11 - 0.15*h)) * bell((h-2.28)/1.60);
     float edgeShade = (1.0-0.6*exp(-min(h,top-h)*4.0)) * (1.0-0.56*exp(-max(0.0,end)*1.8));
-    outgoingLight = edgeShade * (vec3(0.12,0.119,0.115) + vec3(0.48,0.401,0.295)*beam
-      + vec3(0.062,0.054,0.042)*bell((h-1.85)/1.9));
+    float dayBounce = step(dayWindow.x, dayWindow.y)
+      * smoothstep(dayWindow.x - 2.0, dayWindow.x + 1.5, p.z)
+      * smoothstep(dayWindow.y + 2.0, dayWindow.y - 1.5, p.z)
+      * smoothstep(-0.2, 0.2, p.x);
+    outgoingLight = edgeShade * (vec3(0.122,0.121,0.118) + vec3(0.51,0.422,0.308)*beam
+      + vec3(0.064,0.056,0.044)*bell((h-1.85)/1.9)
+      + vec3(0.042,0.050,0.056)*dayBounce);
     outgoingLight *= 1.0-0.65*lineMask(h-top+0.075,0.015);
   }
 `;
@@ -104,12 +111,12 @@ const ceilingLight = `
   float panel = mod(hall.x-p.z+1.5,3.0)-1.5;
   float track = lineMask(x-(halfWidth-1.7),0.036);
   float innerTrack = lineMask(x-1.85,0.036);
-  outgoingLight = (vec3(0.186,0.176,0.161) + vec3(0.46,0.364,0.253)*bell(strip/0.61)
+  outgoingLight = (vec3(0.186,0.176,0.161) + vec3(0.47,0.374,0.262)*bell(strip/0.61)
     + vec3(0.144,0.11,0.072)*bell((x-halfWidth+0.65)/0.8))*(1.0-0.64*exp(-d*2.8));
   outgoingLight *= 1.0-0.36*lineMask(panel,0.006);
   outgoingLight *= 1.0-0.72*(track + hall.z*innerTrack*step(3.4,end));
   outgoingLight *= 1.0-0.52*lineMask(strip,0.105);
-  outgoingLight += vec3(1.3,1.11,0.88)*lineMask(strip,0.064);
+  outgoingLight += vec3(1.32,1.13,0.89)*lineMask(strip,0.064);
 `;
 
 // 시선이 바닥에서 반사되어 천장과 옆벽에 닿는 곳을 구한다. 별도 반사 패스 없이
@@ -122,7 +129,7 @@ const floorLight = `
   if (p.z < southRoom.x && p.z > northRoom.y && x < halfWidth) {
     float end = min(hall.x-p.z, p.z-hall.y);
     float d = min(halfWidth-x, end);
-    float stripe = 0.0, wash = 0.0;
+    float stripe = 0.0, wash = 0.0, dayReflect = 0.0;
     if (graphicsLevel > 0) {
       vec2 slope = (p.xz-cameraPosition.xz)/max(0.1,cameraPosition.y-elevation);
       vec2 ref = p.xz + wallHeight*slope;
@@ -137,30 +144,89 @@ const floorLight = `
         wash = bell((rise-1.88)/1.84)*(0.32+0.68*bell(dist/0.68))
           * smoothstep(0.0,1.8,min(hall.x-hitZ,hitZ-hall.y)-(inner ? 3.4 : 0.0));
       }
+      if (dayWindow.x < dayWindow.y) {
+        float toWin = (halfWidth + 0.2 - p.x) / max(p.x - cameraPosition.x, 0.01);
+        float wz = p.z + (p.z - cameraPosition.z) * toWin;
+        float wh = (cameraPosition.y - p.y) * toWin;
+        dayReflect = smoothstep(0.65, 1.15, wh) * smoothstep(-0.2, 0.85, 3.5 - wh)
+          * smoothstep(dayWindow.x - 0.1, dayWindow.x + 0.7, wz)
+          * smoothstep(dayWindow.y + 0.1, dayWindow.y - 0.7, wz);
+      }
     }
+    float daySpill = step(dayWindow.x, dayWindow.y)
+      * smoothstep(halfWidth - 4.4, halfWidth, p.x)
+      * smoothstep(dayWindow.x - 1.2, dayWindow.x + 0.8, p.z)
+      * smoothstep(dayWindow.y + 1.2, dayWindow.y - 0.8, p.z);
     float pool = bell((x-halfWidth+0.58)/1.35);
     float bench = (1.0-hall.z)*bell(x/0.62)*exp(-pow(abs(p.z-(hall.x+hall.y)*0.5)/1.56,4.0));
     outgoingLight = (vec3(0.045,0.045,0.044) + vec3(0.036,0.030,0.022)*pool
-      + vec3(0.07,0.058,0.044)*stripe + vec3(0.065,0.054,0.04)*wash + 0.063*outgoingLight)
+      + vec3(0.072,0.060,0.045)*stripe + vec3(0.068,0.056,0.041)*wash
+      + vec3(0.052,0.064,0.074)*daySpill + vec3(0.115,0.145,0.170)*dayReflect
+      + 0.063*outgoingLight)
       * (1.0-0.68*bench)*(1.0-0.35*seam)*(1.0-0.64*exp(-d*2.6));
   } else if (p.z >= 0.0 && elevation > 0.0) {
-    outgoingLight *= (0.39+0.42*smoothstep(-5.0,8.0,p.x))*(1.0-0.4*seam);
+    outgoingLight *= (0.41+0.42*smoothstep(-5.0,8.0,p.x))*(1.0-0.4*seam);
     ${lobbyReflection}
   } else if (elevation > 0.0 && p.z < 0.0 && p.z >= southRoom.x) {
-    // 극장에서는 출입구와 스크린 앞에만 빛을 남긴다.
+    // 극장: 출입구·스크린 앞 잔광과 중앙 통로 바닥 유도등(매입 간접광)
+    float cz = southRoom.x * 0.5;
     float doors = bell(p.x/1.6) * exp(-min(-p.z,p.z-southRoom.x)*0.85);
-    float screen = bell((p.z-southRoom.x*0.5)/3.4)*bell((p.x+6.8)/2.5);
-    outgoingLight = outgoingLight*0.10 + doors*vec3(0.18,0.148,0.11) + screen*vec3(0.035,0.045,0.058);
+    float screen = bell((p.z-cz)/3.4)*bell((p.x+6.8)/2.6);
+    float aisleSpan = smoothstep(0.4, 0.9, p.x) * smoothstep(5.4, 4.8, p.x);
+    float aisleLine = (lineMask(abs(p.z - cz) - 0.86, 0.022)) * aisleSpan;
+    float aisleWash = bell((abs(p.z - cz) - 0.86) / 0.28) * aisleSpan;
+    outgoingLight = outgoingLight*0.10 * (1.0 - 0.35*seam)
+      + doors*vec3(0.18,0.148,0.11)
+      + screen*vec3(0.042,0.054,0.070)
+      + aisleWash*vec3(0.045,0.034,0.020)
+      + aisleLine*vec3(0.42,0.31,0.16);
   }
 `;
 
-export function createGalleryLighting(halls, floorMaterial, wallHeight, mobile, graphicsLevel) {
+export function cinemaWallMaterial(elevation, cz, halfWidth) {
+  const mat = new THREE.MeshStandardMaterial({ color: 0x16171b, roughness: 0.90, metalness: 0.04 });
+  return finishSurface(mat, 'cinema-acoustic-wall', `
+    float h = p.y - cinemaElev;
+    // 세로 음향 루버(어쿠스틱 슬랫) 리듬: 스크린과 동쪽 특별영상 투사 영역을 제외한 벽면에만 입체감을 준다.
+    float slat = 0.5 + 0.5 * cos(p.z * 34.9);
+    float isWest = step(p.x, 0.0);
+    float quietZone = isWest * smoothstep(4.2, 3.3, abs(p.z - cinemaCz))
+      + (1.0 - isWest) * smoothstep(1.9, 1.3, abs(p.z - cinemaCz));
+    float rib = mix(0.84 + 0.24 * smoothstep(0.15, 0.85, slat), 0.72, clamp(quietZone, 0.0, 1.0));
+    float edgeShade = 1.0 - 0.58 * exp(-max(0.0, min(h, 5.0 - h)) * 3.2);
+    float topCove = exp(-max(0.0, 5.0 - h) * 4.5) * (1.0 - 0.55 * isWest);
+    float footCove = exp(-max(0.0, h) * 5.2);
+    outgoingLight = outgoingLight * rib * edgeShade
+      + vec3(0.075, 0.058, 0.038) * topCove
+      + vec3(0.055, 0.043, 0.028) * footCove;
+  `, {
+    cinemaElev: { value: elevation },
+    cinemaCz: { value: cz },
+    cinemaHalfW: { value: halfWidth },
+  }, 'uniform float cinemaElev; uniform float cinemaCz; uniform float cinemaHalfW;');
+}
+
+export function cinemaCeilingMaterial(cz, halfWidth) {
+  return finishSurface(new THREE.MeshBasicMaterial({ side: THREE.BackSide }), 'cinema-ceiling', `
+    float dEdge = max(0.0, min(cinemaHalfW - abs(p.x), 6.5 - abs(p.z - cinemaCz)));
+    float baffle = 0.84 + 0.16 * smoothstep(0.2, 0.8, 0.5 + 0.5 * cos((p.z - cinemaCz) * 7.85));
+    float cove = exp(-dEdge * 3.6) * smoothstep(-6.2, -3.5, p.x);
+    outgoingLight = vec3(0.048, 0.050, 0.058) * baffle * (0.7 + 0.3 * smoothstep(0.0, 1.2, dEdge))
+      + vec3(0.095, 0.074, 0.048) * cove;
+  `, {
+    cinemaCz: { value: cz },
+    cinemaHalfW: { value: halfWidth },
+  }, 'uniform float cinemaCz; uniform float cinemaHalfW;');
+}
+
+export function createGalleryLighting(halls, floorMaterial, wallHeight, mobile, graphicsLevel, dayWindow = null) {
   const [south, north] = halls;
   const bounds = h => new THREE.Vector3(h.zFrom, h.zTo, Number(h.usePartition));
   const uniforms = {
     graphicsLevel, lamps: { value: null }, floorLength: { value: -north.zTo },
     elevation: { value: south.elevation }, halfWidth: { value: south.W / 2 }, wallHeight: { value: wallHeight },
     southRoom: { value: bounds(south) }, northRoom: { value: bounds(north) },
+    dayWindow: { value: new THREE.Vector2(dayWindow ? dayWindow.zMin : 1, dayWindow ? dayWindow.zMax : -1) },
   };
   finishSurface(floorMaterial, 'gallery-stone', floorLight, uniforms, galleryGLSL);
   const wall = finishSurface(new THREE.MeshBasicMaterial(), 'gallery-wall', wallLight, uniforms, galleryGLSL);

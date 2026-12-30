@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { intersectsSunRay, LOBBY_BENCHES } from '../lobby-atmosphere.js';
+import { intersectsSunRay, LOBBY_BENCHES, UPPER_LOBBY_BENCH } from '../lobby-atmosphere.js';
 
 test('sun rays hit an elevated tread only inside its projected footprint', () => {
   const tread = { minX: 3, maxX: 6, minZ: 4, maxZ: 5, minY: 2, maxY: 2.1 };
@@ -23,4 +23,7 @@ test('bench footprints leave the central passage and lobby mascot clear', () => 
     assert.ok(bench.z - bench.length / 2 > 0);
     assert.ok(bench.z + bench.length / 2 < 14);
   }
+  assert.ok(UPPER_LOBBY_BENCH.x + UPPER_LOBBY_BENCH.width / 2 + 0.38 < -2);
+  assert.ok(UPPER_LOBBY_BENCH.z - UPPER_LOBBY_BENCH.length / 2 > 1);
+  assert.ok(UPPER_LOBBY_BENCH.z + UPPER_LOBBY_BENCH.length / 2 < 13);
 });

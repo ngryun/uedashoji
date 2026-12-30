@@ -6,11 +6,16 @@ export function lobbyCeiling() {
     float edge = max(0.0,min(min(p.z,14.0-p.z),8.0-abs(p.x)));
     float light = smoothstep(0.96,1.0,min(p.z,14.0-p.z));
     float seam = lineMask(mod(p.z+1.75,3.5)-1.75,0.007);
-    outgoingLight = vec3(0.182,0.167,0.145)*(0.75+0.65*smoothstep(-7.0,8.0,p.x))
-      *(1.0-0.57*exp(-edge*3.0))*(1.0-0.4*seam);
-    outgoingLight += vec3(0.4,0.32,0.24)*bell(p.x/0.86)*light;
+    float westSlot = smoothstep(1.8,2.3,p.z) * smoothstep(12.2,11.7,p.z);
+    outgoingLight = vec3(0.186,0.172,0.151)*(0.76+0.64*smoothstep(-7.0,8.0,p.x))
+      *(1.0-0.55*exp(-edge*3.0))*(1.0-0.38*seam);
+    outgoingLight += vec3(0.42,0.34,0.25)*bell(p.x/0.86)*light;
     outgoingLight *= 1.0-0.65*lineMask(p.x,0.145)*light;
     outgoingLight += vec3(2.2,1.95,1.46)*lineMask(p.x,0.11)*light;
+    // 서쪽 타이틀 벽을 비추는 천장 가장자리 매입 간접조명 슬롯
+    outgoingLight += vec3(0.28,0.23,0.17)*bell((p.x+7.45)/0.55)*westSlot;
+    outgoingLight *= 1.0-0.55*lineMask(p.x+7.45,0.095)*westSlot;
+    outgoingLight += vec3(1.55,1.34,1.02)*lineMask(p.x+7.45,0.055)*westSlot;
   `);
 }
 
@@ -19,6 +24,8 @@ export const LOBBY_BENCHES = Object.freeze([
   Object.freeze({ x: -5.5, z: 4.1, width: 0.74, length: 2.9 }),
   Object.freeze({ x: -5.5, z: 10.3, width: 0.74, length: 2.9 }),
 ]);
+
+export const UPPER_LOBBY_BENCH = Object.freeze({ x: -5.5, z: 7.0, width: 0.74, length: 3.4 });
 
 function randomSource(seed) {
   return () => { seed = (Math.imul(seed, 1664525) + 1013904223) | 0; return (seed >>> 0) / 4294967296; };
@@ -85,18 +92,89 @@ function stoneMaterial() {
     roughness: 0.48, metalness: 0, envMapIntensity: 0.65 });
 }
 
-function oakMaterial() {
+let sharedOakMat = null;
+let sharedSteelMat = null;
+let sharedConcreteMaps = null;
+
+export function createOakMaterial() {
+  if (sharedOakMat) return sharedOakMat;
   const random = randomSource(717);
   const [image, g] = canvas(128, 512);
-  g.fillStyle = '#947652'; g.fillRect(0, 0, 128, 512);
-  for (let i = 0; i < 200; i++) {
+  g.fillStyle = '#997b56'; g.fillRect(0, 0, 128, 512);
+  for (let i = 0; i < 240; i++) {
     const x = random() * 128;
-    g.strokeStyle = `rgba(48,32,17,${0.025 + random() * 0.12})`;
+    const warm = random() > 0.72;
+    g.strokeStyle = warm
+      ? `rgba(186,154,114,${0.04 + random() * 0.1})`
+      : `rgba(48,32,17,${0.025 + random() * 0.12})`;
     g.lineWidth = 0.3 + random() * 1.1;
     g.beginPath(); g.moveTo(x, 0);
     g.bezierCurveTo(x + 6, 170, x - 5, 350, x, 512); g.stroke();
   }
-  return new THREE.MeshStandardMaterial({ map: texture(image, true), roughness: 0.58, metalness: 0 });
+  sharedOakMat = new THREE.MeshStandardMaterial({
+    map: texture(image, true), roughness: 0.54, metalness: 0, envMapIntensity: 0.55,
+  });
+  return sharedOakMat;
+}
+
+export function createBenchSteelMaterial() {
+  if (!sharedSteelMat) {
+    sharedSteelMat = new THREE.MeshStandardMaterial({
+      color: 0x2d312c, roughness: 0.52, metalness: 0.45, envMapIntensity: 0.7,
+    });
+  }
+  return sharedSteelMat;
+}
+
+function getConcreteMaps() {
+  if (!sharedConcreteMaps) sharedConcreteMaps = concreteMaps();
+  return sharedConcreteMaps;
+}
+
+function oakPlankGeometry(plankWidth, length) {
+  const hw = plankWidth / 2, hl = length / 2 - 0.015;
+  const shape = new THREE.Shape();
+  shape.moveTo(-hw, -hl); shape.lineTo(hw, -hl);
+  shape.lineTo(hw, hl); shape.lineTo(-hw, hl); shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.052, bevelEnabled: true,
+    bevelThickness: 0.012, bevelSize: 0.012, bevelSegments: 2, steps: 1,
+  });
+  geo.rotateX(-Math.PI / 2);
+  geo.center();
+  return geo;
+}
+
+// 전시실·극장·2층 로비에서 공용으로 쓰는 오크 슬랫 벤치 (mergeStaticMeshes로 자동 병합된다).
+export function addOakBench(target, { x, y = 0, z, width = 0.62, length = 2.6, planks = 2, shadowMat = null }) {
+  const oak = createOakMaterial();
+  const steel = createBenchSteelMaterial();
+  const gap = 0.032;
+  const plankWidth = (width - gap * (planks - 1)) / planks;
+  const plankGeo = oakPlankGeometry(plankWidth, length);
+  for (let j = 0; j < planks; j++) {
+    const offset = (j - (planks - 1) / 2) * (plankWidth + gap);
+    const seat = new THREE.Mesh(plankGeo.clone(), oak);
+    seat.position.set(x + offset, y + 0.425, z);
+    target.add(seat);
+  }
+  plankGeo.dispose();
+  const legSpread = Math.max(0.4, length / 2 - 0.32);
+  for (const dz of [-legSpread, legSpread]) {
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(width * 0.84, 0.365, 0.08), steel);
+    leg.position.set(x, y + 0.19, z + dz);
+    target.add(leg);
+  }
+  const brace = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.075, legSpread * 2), steel);
+  brace.position.set(x, y + 0.23, z);
+  target.add(brace);
+  if (shadowMat) {
+    const shadow = new THREE.Mesh(new THREE.PlaneGeometry(width + 0.72, length + 0.72), shadowMat);
+    shadow.rotation.x = -Math.PI / 2;
+    shadow.position.set(x, y + 0.006, z);
+    shadow.renderOrder = 2;
+    target.add(shadow);
+  }
 }
 
 // 고정된 햇빛을 바닥에 투영한다. 프레임마다 그림자 맵을 렌더링하지 않는다.
@@ -150,24 +228,64 @@ function sunlightTexture(sun, stair, mobile) {
   return tex;
 }
 
-export function createLobbyFinish({ sun, stair, mobile, graphicsLevel }) {
-  const concrete = concreteMaps();
+function upperSunlightTexture(sun, stair, mobile) {
+  const width = mobile ? 384 : 640, height = Math.round(width * 14 / 16);
+  const [image, g] = canvas(width, height);
+  const pixels = g.createImageData(width, height);
+  const dx = sun.x / sun.y, dz = sun.z / sun.y;
+  const openXMin = stair.xMin - 0.14, openXMax = stair.xMax + 0.14;
+  const openZMin = stair.zTop - 0.28, openZMax = stair.zBottom + 0.28;
+  for (let py = 0; py < height; py++) for (let px = 0; px < width; px++) {
+    const x = -8 + (px + 0.5) / width * 16, z = (py + 0.5) / height * 14;
+    if (x >= openXMin && x <= openXMax && z >= openZMin && z <= openZMax) continue;
+    const offset = (py * width + px) * 4;
+    const windowY = (8.2 - x) / dx, windowZ = z + windowY * dz;
+    const edge = Math.min(windowY - 0.65, 4.92 - windowY, windowZ, 14 - windowZ);
+    if (edge <= 0) continue;
+    const mullionDistance = Math.abs(windowZ - Math.round(windowZ / 3.5) * 3.5);
+    if (mullionDistance < 0.07) continue;
+    pixels.data[offset] = 249; pixels.data[offset + 1] = 244; pixels.data[offset + 2] = 229;
+    pixels.data[offset + 3] = Math.round(68 * Math.min(1, edge / 0.14));
+  }
+  g.putImageData(pixels, 0, 0);
+  const [soft, s] = canvas(width, height);
+  s.filter = 'blur(1.8px)'; s.drawImage(image, 0, 0);
+  // 계단 개구부 위에는 흐림이 번지지 않도록 깨끗하게 비워 둔다.
+  const sx = Math.floor((openXMin + 8) / 16 * width), ex = Math.ceil((openXMax + 8) / 16 * width);
+  const sz = Math.floor(openZMin / 14 * height), ez = Math.ceil(openZMax / 14 * height);
+  s.clearRect(sx, sz, ex - sx, ez - sz);
+  const tex = texture(soft, true); tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+  return tex;
+}
+
+function makeLobbyConcreteMaterial(elevation, key) {
+  const concrete = getConcreteMaps();
   const concreteWall = new THREE.MeshStandardMaterial({ map: concrete.color, bumpMap: concrete.height,
-    bumpScale: 0.014, roughness: 0.88, metalness: 0, envMapIntensity: 0.5 });
+    bumpScale: 0.014, roughness: 0.86, metalness: 0, envMapIntensity: 0.52 });
+  finishSurface(concreteWall, key, `
+    float h = p.y - lobbyElevation;
+    float signLight = 0.58*bell(p.x/2.0)*bell((h-4.1)/1.35);
+    float titleWash = smoothstep(-6.8,-7.8,p.x)*bell((p.z-7.0)/4.6)*bell((h-2.6)/2.2);
+    float gbWash = step(lobbyElevation,0.5)*smoothstep(13.1,13.85,p.z)*bell((p.x-4.5)/3.1)*bell((h-2.6)/2.0);
+    float ambient = 0.30+0.64*smoothstep(-5.0,8.0,p.x);
+    float edge = max(0.0,min(h,5.0-h));
+    outgoingLight *= (ambient+signLight+0.54*titleWash+0.34*gbWash)*(1.0-0.64*exp(-edge*3.0));
+    outgoingLight += titleWash*vec3(0.11,0.095,0.075);
+    outgoingLight += gbWash*vec3(0.08,0.07,0.055);
+    float sunlight = smoothstep(4.3,4.46,p.x+0.58*h)*smoothstep(0.15,0.25,h);
+    outgoingLight += sunlight*vec3(0.56,0.50,0.38)*step(0.0,p.z);
+  `, { lobbyElevation: { value: elevation } }, 'uniform float lobbyElevation;');
+  return concreteWall;
+}
+
+export function createLobbyFinish({ sun, stair, mobile, graphicsLevel }) {
+  const concreteWall = makeLobbyConcreteMaterial(0, 'lobby-concrete-1f');
   const group = new THREE.Group(); group.name = 'lobby-atmosphere';
-  finishSurface(concreteWall, 'lobby-concrete', `
-    float signLight = 0.52*bell(p.x/1.85)*bell((p.y-4.2)/1.35);
-    float ambient = 0.27+0.67*smoothstep(-5.0,8.0,p.x);
-    float edge = max(0.0,min(p.y,5.0-p.y));
-    outgoingLight *= (ambient+signLight)*(1.0-0.68*exp(-edge*3.0));
-    float sunlight = smoothstep(4.3,4.46,p.x+0.58*p.y)*smoothstep(0.15,0.25,p.y);
-    outgoingLight += sunlight*vec3(0.59,0.53,0.4)*step(0.0,p.z);
-  `);
   const stone = finishSurface(stoneMaterial(), 'lobby-stone', `
     float stairShade = bell((p.x-stairCenter)/1.68)*smoothstep(stairRun.x-0.8,stairRun.x+2.2,p.z)
       * (1.0-smoothstep(stairRun.y-0.7,stairRun.y+0.5,p.z));
     float ao = 1.0-0.6*exp(-max(p.z-0.2,0.0)*2.0)*smoothstep(1.7,2.2,abs(p.x));
-    outgoingLight *= ao*(0.29+0.63*smoothstep(-4.0,8.0,p.x));
+    outgoingLight *= ao*(0.31+0.61*smoothstep(-4.0,8.0,p.x));
     ${lobbyReflection}
     outgoingLight *= 1.0-0.69*stairShade;
   `, {
@@ -183,14 +301,9 @@ export function createLobbyFinish({ sun, stair, mobile, graphicsLevel }) {
   light.rotation.x = -Math.PI / 2; light.position.set(0, 0.012, 7); light.renderOrder = 1; group.add(light);
 
   // 모든 벤치가 목재·프레임을 공유한다. 좌판 6개, 다리 4개를 각각 한 번에 그린다.
-  const plankShape = new THREE.Shape();
-  plankShape.moveTo(-0.105, -1.43); plankShape.lineTo(0.105, -1.43);
-  plankShape.lineTo(0.105, 1.43); plankShape.lineTo(-0.105, 1.43); plankShape.closePath();
-  const plank = new THREE.ExtrudeGeometry(plankShape, { depth: 0.052, bevelEnabled: true,
-    bevelThickness: 0.012, bevelSize: 0.012, bevelSegments: 2, steps: 1 });
-  plank.rotateX(-Math.PI / 2); plank.center();
-  const seats = new THREE.InstancedMesh(plank, oakMaterial(), 6);
-  const steel = new THREE.MeshStandardMaterial({ color: 0x333831, roughness: 0.62, metalness: 0.4 });
+  const plank = oakPlankGeometry(0.21, 2.9);
+  const seats = new THREE.InstancedMesh(plank, createOakMaterial(), 6);
+  const steel = createBenchSteelMaterial();
   const legs = new THREE.InstancedMesh(new THREE.BoxGeometry(0.61, 0.365, 0.085), steel, 4);
   const braces = new THREE.InstancedMesh(new THREE.BoxGeometry(0.07, 0.08, 2.42), steel, 2);
   const matrix = new THREE.Matrix4();
@@ -219,6 +332,39 @@ export function createLobbyFinish({ sun, stair, mobile, graphicsLevel }) {
     },
     addColliders(add) {
       for (const b of LOBBY_BENCHES) add(b.x, b.z, b.width, b.length, 0);
+    },
+  };
+}
+
+// 2층 로비(다이센 전망 라운지): 정교한 노출 콘크리트, 오후 햇살 투영, 전망용 오크 벤치.
+export function createUpperLobbyFinish({ sun, stair, elevation, mobile }) {
+  const concreteWall = makeLobbyConcreteMaterial(elevation, 'lobby-concrete-2f');
+  const group = new THREE.Group(); group.name = 'upper-lobby-atmosphere';
+  const light = new THREE.Mesh(new THREE.PlaneGeometry(16, 14), new THREE.MeshBasicMaterial({
+    map: upperSunlightTexture(sun, stair, mobile), transparent: true, depthWrite: false, toneMapped: false,
+  }));
+  light.rotation.x = -Math.PI / 2;
+  light.position.set(0, elevation + 0.012, 7);
+  light.renderOrder = 1;
+  group.add(light);
+
+  const [shade, s] = canvas(128, 256);
+  s.filter = 'blur(10px)'; s.fillStyle = 'rgba(18,22,18,.34)'; s.fillRect(30, 24, 68, 208);
+  const benchShadowMat = new THREE.MeshBasicMaterial({
+    map: texture(shade), transparent: true, depthWrite: false, toneMapped: false,
+  });
+  addOakBench(group, {
+    x: UPPER_LOBBY_BENCH.x, y: elevation, z: UPPER_LOBBY_BENCH.z,
+    width: UPPER_LOBBY_BENCH.width, length: UPPER_LOBBY_BENCH.length,
+    planks: 3, shadowMat: benchShadowMat,
+  });
+  return {
+    group,
+    concreteMaterial(width, height) {
+      return { material: concreteWall, repeat: [width / 3.6, height / 3.6] };
+    },
+    addColliders(add) {
+      add(UPPER_LOBBY_BENCH.x, UPPER_LOBBY_BENCH.z, UPPER_LOBBY_BENCH.width, UPPER_LOBBY_BENCH.length, 1);
     },
   };
 }

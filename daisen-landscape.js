@@ -87,10 +87,22 @@ function cloudTexture(mobile) {
 function groundTexture() {
   const image = document.createElement('canvas'); image.width = image.height = 256;
   const ctx = image.getContext('2d'), random = randomSource(714);
-  ctx.fillStyle = '#eeeeea'; ctx.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 8000; i++) {
-    ctx.fillStyle = `rgba(90,88,58,${0.04 + random() * 0.18})`;
-    ctx.fillRect(random() * 256, random() * 256, 0.5 + random(), 1 + random() * 3);
+  ctx.fillStyle = '#e7e6df'; ctx.fillRect(0, 0, 256, 256);
+  // 부드러운 점묘형 식생 얼룩으로 2층 고각에서 보이는 줄무늬를 없앤다.
+  for (let i = 0; i < 650; i++) {
+    const x = random() * 256, y = random() * 256, r = 3 + random() * 11;
+    const warm = random() > 0.45;
+    ctx.fillStyle = warm
+      ? `rgba(118,112,74,${0.035 + random() * 0.06})`
+      : `rgba(74,84,56,${0.035 + random() * 0.06})`;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+  }
+  for (let i = 0; i < 5000; i++) {
+    const s = 0.7 + random() * 1.6;
+    ctx.fillStyle = random() > 0.5
+      ? `rgba(82,84,55,${0.04 + random() * 0.11})`
+      : `rgba(218,215,198,${0.04 + random() * 0.09})`;
+    ctx.fillRect(random() * 256, random() * 256, s, s);
   }
   const map = new THREE.CanvasTexture(image); map.colorSpace = THREE.SRGBColorSpace;
   map.wrapS = map.wrapT = THREE.RepeatWrapping; map.anisotropy = 4;
@@ -131,8 +143,9 @@ export function createDaisenLandscape({ scene, camera, zEnd, mobile, graphicsLev
 
   const poolZMin = zEnd - 10, poolZMax = 20, poolLength = poolZMax - poolZMin;
   const poolCenterZ = (poolZMin + poolZMax) / 2;
+  const stepZ = -0.2; // 로비(W=16, 동벽 8.4)와 전시실(W=12, 동벽 6.4) 외곽 경계
   const waterUniforms = { ...shared, time: shared.atmosphereTime };
-  const water = new THREE.Mesh(new THREE.PlaneGeometry(18, poolLength), new THREE.ShaderMaterial({
+  const waterMaterial = new THREE.ShaderMaterial({
     uniforms: waterUniforms, toneMapped: false,
     vertexShader: `varying vec3 worldPoint;
       void main() { vec4 world = modelMatrix * vec4(position,1.0); worldPoint = world.xyz;
@@ -155,46 +168,78 @@ export function createDaisenLandscape({ scene, camera, zEnd, mobile, graphicsLev
         vec3 incident = normalize(worldPoint - cameraPosition);
         vec3 reflected = reflect(incident, normal);
         vec3 reflection = landscape(reflected);
-        float fresnel = 0.09 + 0.81 * pow(1.0 - clamp(dot(-incident,normal),0.0,1.0), 3.0);
-        float edge = min(abs(worldPoint.x-8.75),27.45-worldPoint.x)-0.45;
-        float shade = 0.48+0.52*smoothstep(0.0,0.75,edge);
-        vec3 waterColor = mix(vec3(0.025,0.065,0.075),vec3(0.07,0.135,0.13),0.5+wind);
-        gl_FragColor = vec4(mix(waterColor,reflection,fresnel)*shade,1.0);
+        float fresnel = 0.12 + 0.80 * pow(1.0 - clamp(dot(-incident,normal),0.0,1.0), 2.8);
+        // 로비 앞과 Day 2 창밖 수면이 끊기지 않도록 건물 외곽선에 맞춰 테두리 음영을 계산한다.
+        float westEdge = worldPoint.z > ${stepZ.toFixed(2)} ? 8.92 : 6.86;
+        float cornerGap = worldPoint.x < 8.92 ? max(0.0, ${stepZ.toFixed(2)} - worldPoint.z) : 10.0;
+        float edge = min(min(worldPoint.x - westEdge, 27.05 - worldPoint.x), cornerGap);
+        float shade = 0.52 + 0.48 * smoothstep(0.0, 0.85, edge);
+        // 어두운 현무암 수반 바닥이 다이센 산의 반영(逆さ大山)을 선명하게 띄운다.
+        vec3 waterColor = mix(vec3(0.018,0.044,0.052),vec3(0.048,0.092,0.095),0.5+wind);
+        float sunGlint = graphicsLevel > 0
+          ? pow(max(dot(reflected, normalize(vec3(0.54, 0.68, 0.34))), 0.0), 56.0) * 0.24
+          : 0.0;
+        vec3 color = mix(waterColor, reflection, fresnel) * shade + vec3(1.0, 0.96, 0.88) * sunGlint * shade;
+        gl_FragColor = vec4(color, 1.0);
         #include <colorspace_fragment>
       }`,
-  }));
+  });
+  const water = new THREE.Mesh(new THREE.PlaneGeometry(18.5, poolLength), waterMaterial);
   water.name = 'daisen-reflecting-pool'; water.rotation.x = -Math.PI / 2;
-  water.position.set(18.2, 0.04, poolCenterZ); group.add(water);
+  water.position.set(18.0, 0.04, poolCenterZ); group.add(water);
+  // 전시실(Day 1·2) 동쪽 창 바로 앞까지 수면을 끊김 없이 잇는다 (x=6.40~8.75, 겹침 없음).
+  const galleryPoolLen = stepZ - poolZMin;
+  const galleryWater = new THREE.Mesh(new THREE.PlaneGeometry(2.35, galleryPoolLen), waterMaterial);
+  galleryWater.name = 'daisen-gallery-pool'; galleryWater.rotation.x = -Math.PI / 2;
+  galleryWater.position.set(7.575, 0.04, (poolZMin + stepZ) / 2); group.add(galleryWater);
 
-  // 얇은 연못 테두리와 먼 둔덕을 다른 거리에 놓아 창밖의 시차를 만든다.
-  const curbMaterial = new THREE.MeshStandardMaterial({ color: 0x9c9d92, roughness: 0.86 });
-  for (const x of [8.75, 27.45]) {
-    const curb = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.18, poolLength + 1.0), curbMaterial);
-    curb.position.set(x, 0.04, poolCenterZ); group.add(curb);
-  }
-  for (const z of [poolZMin - 0.22, poolZMax + 0.22]) {
-    const curb = new THREE.Mesh(new THREE.BoxGeometry(18, 0.18, 0.45), curbMaterial);
-    curb.position.set(18.2, 0.04, z); group.add(curb);
-  }
+  // 어두운 석재 연못 테두리(현무암 톤)를 건물 외곽선에 맞춰 둘러 창밖 시야를 방해하지 않게 한다.
+  const curbMaterial = new THREE.MeshStandardMaterial({ color: 0x676a64, roughness: 0.82, metalness: 0.04 });
+  // 동쪽 외곽 테두리
+  const eastCurb = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.17, poolLength + 0.9), curbMaterial);
+  eastCurb.position.set(27.45, 0.04, poolCenterZ); group.add(eastCurb);
+  // 로비 구간 서쪽 테두리 (z >= -0.2)
+  const lobbyCurbLen = (poolZMax + 0.45) - stepZ;
+  const lobbyCurb = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.17, lobbyCurbLen), curbMaterial);
+  lobbyCurb.position.set(8.66, 0.04, stepZ + lobbyCurbLen / 2); group.add(lobbyCurb);
+  // 로비·전시실 경계 꺾임 테두리
+  const stepCurb = new THREE.Mesh(new THREE.BoxGeometry(2.55, 0.17, 0.44), curbMaterial);
+  stepCurb.position.set(7.65, 0.04, stepZ + 0.2); group.add(stepCurb);
+  // 전시실 구간 서쪽 테두리 (Day 2 외벽에 바짝 붙여 수면을 가르지 않는다)
+  const galleryCurbLen = stepZ - (poolZMin - 0.45);
+  const galleryCurb = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.17, galleryCurbLen), curbMaterial);
+  galleryCurb.position.set(6.62, 0.04, stepZ - galleryCurbLen / 2); group.add(galleryCurb);
+  // 남·북 끝 테두리
+  const northCurb = new THREE.Mesh(new THREE.BoxGeometry(21.2, 0.17, 0.45), curbMaterial);
+  northCurb.position.set(17.05, 0.04, poolZMin - 0.22); group.add(northCurb);
+  const southCurb = new THREE.Mesh(new THREE.BoxGeometry(19.0, 0.17, 0.45), curbMaterial);
+  southCurb.position.set(18.15, 0.04, poolZMax + 0.22); group.add(southCurb);
 
   const landMinZ = zEnd - 400, landMaxZ = 400;
   const ground = new THREE.PlaneGeometry(1, landMaxZ - landMinZ, mobile ? 48 : 80, mobile ? 64 : 96);
   ground.rotateX(-Math.PI / 2); ground.translate(0.5, 0, (landMinZ + landMaxZ) / 2);
   const pos = ground.attributes.position, colors = [];
   const uv = ground.attributes.uv;
-  const nearColor = new THREE.Color(0x525a35), farColor = new THREE.Color(0x7c8277), color = new THREE.Color();
+  const nearColor = new THREE.Color(0x505a39), midColor = new THREE.Color(0x6d7056);
+  const farColor = new THREE.Color(0x88918e), color = new THREE.Color();
   for (let i = 0; i < pos.count; i++) {
     // 같은 꼭짓점 수로 가까운 둔덕의 굴곡을 더 자세히 표현한다.
     const x = 27 + 473 * pos.getX(i) ** 2, z = pos.getZ(i);
     pos.setXYZ(i, x, terrainHeight(x, z), z);
-    uv.setXY(i, x / 7, z / 7);
-    const haze = 0.85 * (1 - Math.exp(-(x - 27) / 72));
-    color.copy(nearColor).lerp(farColor, haze);
-    color.multiplyScalar(0.9 + 0.14 * Math.sin(z * 0.31 + x * 0.36) + 0.11 * Math.cos(z * 0.17 - x * 0.55));
+    uv.setXY(i, x / 11, z / 11);
+    const d = x - 27;
+    const midMix = 1 - Math.exp(-d / 34);
+    const haze = 0.88 * (1 - Math.exp(-d / 95));
+    color.copy(nearColor).lerp(midColor, midMix).lerp(farColor, haze);
+    // 비주기적 저주파 변조로 2층에서 내려다볼 때 줄무늬가 드러나지 않게 한다.
+    const patch = 0.94
+      + 0.06 * Math.sin(z * 0.073 + x * 0.091) * Math.cos(z * 0.041 - x * 0.053)
+      + 0.04 * Math.sin(z * 0.19 - x * 0.11);
+    color.multiplyScalar(patch);
     colors.push(color.r, color.g, color.b);
   }
   ground.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3)); ground.computeVertexNormals();
-  const land = new THREE.Mesh(ground, new THREE.MeshStandardMaterial({ map: groundTexture(), vertexColors: true, roughness: 1, envMapIntensity: 0.45, fog: false }));
+  const land = new THREE.Mesh(ground, new THREE.MeshStandardMaterial({ map: groundTexture(), vertexColors: true, roughness: 1, envMapIntensity: 0.42, fog: false }));
   land.name = 'daisen-low-bank'; group.add(land);
 
   // 낮은 풀 군락은 한 번에 렌더링한다. 개별 메시와 투명 텍스처를 늘리지 않는다.

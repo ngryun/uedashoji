@@ -6,9 +6,9 @@ import { SECRET_QUIZ, REWARD_VIDEO, REWARD_MOBILE_VIDEO } from './quiz-data.js';
 import { createVisitorTraces, tracePreference, saveTracePreference, traceName, saveTraceName, cleanTraceName }
   from './visitor-traces.js';
 import { createGuestbookScreen } from './guestbook-screen.js';
-import { createLobbyFinish, lobbyCeiling } from './lobby-atmosphere.js';
+import { createLobbyFinish, createUpperLobbyFinish, lobbyCeiling, addOakBench } from './lobby-atmosphere.js';
 import { createGraphicsQuality } from './graphics-quality.js';
-import { createGalleryLighting, finishSurface } from './gallery-lighting.js';
+import { createGalleryLighting, finishSurface, cinemaWallMaterial, cinemaCeilingMaterial } from './gallery-lighting.js';
 import { createDaisenLandscape } from './daisen-landscape.js';
 import { createCinemaPlayback, createCinemaScreen, prepareCinemaVideo, cinemaVideoSource } from './cinema-playback.js';
 
@@ -271,7 +271,13 @@ function glassPane(length, height) {
   pane.rotation.y = Math.PI / 2;   // 동쪽 벽면에 세운다
   return pane;
 }
-const darkMat = new THREE.MeshStandardMaterial({ color: 0x2b2d30, roughness: 0.45, metalness: 0.35, envMapIntensity: 0.8 });
+const darkMat = new THREE.MeshStandardMaterial({ color: 0x242629, roughness: 0.42, metalness: 0.38, envMapIntensity: 0.85 });
+const bronzeMat = new THREE.MeshStandardMaterial({ color: 0x8f7c5e, roughness: 0.42, metalness: 0.55, envMapIntensity: 0.9 });
+const portalGlowMat = new THREE.MeshBasicMaterial({ color: 0xf7e8ce, toneMapped: false });
+const balustradeGlassMat = new THREE.MeshPhysicalMaterial({
+  color: 0xd8eaef, transparent: true, opacity: 0.22, depthWrite: false,
+  roughness: 0.06, metalness: 0, side: THREE.DoubleSide, forceSinglePass: true,
+});
 const woodMat = new THREE.MeshStandardMaterial({ color: 0x74604d, roughness: 0.55, envMapIntensity: 0.6 });
 
 /* ── AO·그림자·워시용 공용 그라데이션 ── */
@@ -330,14 +336,26 @@ function textPlane(lines, w, h, opt = {}) {
   c.width = Math.round(w * scale); c.height = Math.round(h * scale);
   const g = c.getContext('2d');
   if (opt.bg) { g.fillStyle = opt.bg; g.fillRect(0, 0, c.width, c.height); }
+  if (opt.accent) {
+    const pad = Math.round(c.width * 0.06);
+    g.fillStyle = opt.accent;
+    g.fillRect(pad, Math.round(c.height * 0.08), c.width - pad * 2, Math.max(2, Math.round(scale * 0.012)));
+  }
+  if (opt.border) {
+    g.strokeStyle = opt.border;
+    g.lineWidth = Math.max(2, Math.round(scale * 0.01));
+    g.strokeRect(g.lineWidth / 2, g.lineWidth / 2, c.width - g.lineWidth, c.height - g.lineWidth);
+  }
   g.fillStyle = opt.color || '#3a3a38';
   g.textAlign = 'center'; g.textBaseline = 'middle';
   const n = lines.length;
+  const topPad = opt.accent ? c.height * 0.08 : 0;
+  const bodyH = c.height - topPad;
   lines.forEach((ln, i) => {
     g.font = `${ln.weight || 300} ${(ln.size || 0.1) * scale}px "Helvetica Neue","Apple SD Gothic Neo","Hiragino Kaku Gothic ProN","Noto Sans KR","Noto Sans JP",sans-serif`;
     if (ln.spacing) { try { g.letterSpacing = `${ln.spacing * scale}px`; } catch (e) {} }
     g.fillStyle = ln.color || opt.color || '#3a3a38';
-    g.fillText(ln.text, c.width / 2, c.height * (i + 0.5) / n);
+    g.fillText(ln.text, c.width / 2, topPad + bodyH * (i + 0.5) / n, c.width * 0.9);
     try { g.letterSpacing = '0px'; } catch (e) {}
   });
   const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
@@ -347,6 +365,20 @@ function textPlane(lines, w, h, opt = {}) {
     new THREE.MeshBasicMaterial({ map: tex, transparent: !opt.bg, toneMapped: false })
   );
   return m;
+}
+
+// 벽면에서 살짝 떠 있는 박물관 안내판(입체 명판 + 그림자)
+function museumPlaque(lines, w, h, { x, y, z, rotY = 0, bg = '#1a1c20', accent = '#a68f68', border = 'rgba(255,255,255,0.12)', depth = 0.04 } = {}) {
+  const backing = new THREE.Mesh(new THREE.BoxGeometry(w + 0.08, h + 0.08, depth), darkMat);
+  const nx = Math.sin(rotY), nz = Math.cos(rotY);
+  backing.position.set(x + nx * (depth / 2), y, z + nz * (depth / 2));
+  backing.rotation.y = rotY;
+  scene.add(backing);
+  const face = textPlane(lines, w, h, { bg, accent, border });
+  face.position.set(x + nx * (depth + 0.006), y, z + nz * (depth + 0.006));
+  face.rotation.y = rotY;
+  scene.add(face);
+  return face;
 }
 
 /* ═══════════════════ 충돌 ═══════════════════ */
@@ -384,6 +416,10 @@ function dividerWall(z, xa, xb, mat, floor = 0, yBase = 0) {
   const head = new THREE.Mesh(new THREE.BoxGeometry(DOOR_W + 0.3, 0.16, T + 0.1), darkMat);
   head.position.set(0, yBase + DOOR_H + 0.03, z);
   scene.add(head);
+  // 문틀 상단 매입 간접조명 라인(임계선을 따라 다음 전시실로 시선을 이끈다)
+  const thresholdLight = new THREE.Mesh(new THREE.BoxGeometry(DOOR_W - 0.18, 0.022, 0.035), portalGlowMat);
+  thresholdLight.position.set(0, yBase + DOOR_H - 0.055, z);
+  scene.add(thresholdLight);
 }
 
 /* ═══════════════════ 고정 구조물 병합 ═══════════════════ */
@@ -460,7 +496,7 @@ const placeholderTex = (() => {
 
 const artworks = [];      // {item, group, plane, frameSet, frameIndex, loaded, loading, tex, roomIdx, pos, isVideo, video, vtex, idxInDay}
 const frameGeo = new THREE.BoxGeometry(1, 1, 1);
-const frameMat = new THREE.MeshStandardMaterial({ color: 0x17171a, roughness: 0.35, metalness: 0.2, envMapIntensity: 0.9 });
+const frameMat = new THREE.MeshStandardMaterial({ color: 0x16171a, roughness: 0.30, metalness: 0.28, envMapIntensity: 1.0 });
 const shadowGeo = new THREE.PlaneGeometry(1, 1);
 const artworkPlaneGeo = new THREE.PlaneGeometry(1, 1);
 const sharedGeometries = new Set([frameGeo, shadowGeo, artworkPlaneGeo]);   // 병합 뒤에도 계속 쓰는 지오메트리
@@ -725,15 +761,30 @@ function pumpLoads() {
       const c = document.createElement('canvas');
       c.width = iw + padX * 2; c.height = ih + padY * 2;
       const g = c.getContext('2d');
-      g.fillStyle = '#f6f4f0'; g.fillRect(0, 0, c.width, c.height);
+      g.fillStyle = '#f7f4ee'; g.fillRect(0, 0, c.width, c.height);
+      if (!art.isVideo) {
+        // 매트 바깥 테두리의 미세한 프레임 안쪽 음영
+        const edge = Math.max(2, Math.round(Math.min(padX, padY) * 0.08));
+        g.fillStyle = 'rgba(20,18,15,.06)';
+        g.fillRect(0, 0, c.width, edge);
+        g.fillRect(0, 0, edge, c.height);
+      }
       g.drawImage(img, padX, padY, iw, ih);
       if (!art.isVideo) {
+        // 45° 경사 컷 박물관 매트 보드 음영(상·좌 그림자 + 하·우 종이 단면 하이라이트)
+        const bevel = Math.max(2, Math.round(Math.min(padX, padY) * 0.055));
+        g.fillStyle = 'rgba(25,21,16,.24)';
+        g.fillRect(padX, padY, iw, bevel);
+        g.fillRect(padX, padY, bevel, ih);
+        g.fillStyle = 'rgba(255,253,248,.85)';
+        g.fillRect(padX - bevel, padY + ih, iw + bevel * 2, bevel);
+        g.fillRect(padX + iw, padY - bevel, bevel, ih + bevel * 2);
         g.strokeStyle = 'rgba(0,0,0,.18)'; g.lineWidth = 1;
         g.strokeRect(padX - .5, padY - .5, iw + 1, ih + 1);
       }
       if (!art.isVideo && padY > 14) {
-        g.fillStyle = '#8d8a84';
-        g.font = `${Math.max(10, padY * 0.3)}px "Helvetica Neue",sans-serif`;
+        g.fillStyle = '#7b7770';
+        g.font = `500 ${Math.max(10, padY * 0.28)}px "Helvetica Neue",sans-serif`;
         g.textAlign = 'center';
         g.fillText(`${art.dayLabel}  ·  No.${String(art.idxInDay).padStart(3, '0')}`,
           c.width / 2, ih + padY + padY * 0.58);
@@ -917,13 +968,64 @@ function buildStaircase(stair) {
   // 계단 뒤(높은 쪽)로 1층에서 파고들어 순간이동하지 못하게 막는다.
   addCollider(centerX, stair.zTop - 0.28, width + 0.2, 0.2, 0);
 
-  const stairSign = textPlane([
-    { text: stair.label || 'STAIRS · 2F', size: 0.14, weight: 600, spacing: 0.035, color: '#f1efe9' },
-    { text: 'DAY 3 · DAY 4', size: 0.08, color: '#c8c4bb' },
-  ], 1.5, 0.7, { bg: '#2b2d30' });
-  const signX = stair.signSide === 'left' ? stair.xMin - 0.75 : stair.xMax + 0.75;
-  stairSign.position.set(signX, 1.45, stair.zBottom + 0.04);
-  scene.add(stairSign);
+  // 2층 계단 개구부 둘레의 건축용 강화유리 안전 난간(북쪽 진입면 제외 3면)
+  const o = stairOpening(stair);
+  const oW = o.xMax - o.xMin, oL = o.zMax - o.zMin;
+  const oCx = (o.xMin + o.xMax) / 2, oCz = (o.zMin + o.zMax) / 2;
+  const bY = FLOOR_HEIGHT;
+  const addBalustradeEdge = (cx, cz, len, alongX) => {
+    const shoe = new THREE.Mesh(
+      new THREE.BoxGeometry(alongX ? len : 0.06, 0.06, alongX ? 0.06 : len), darkMat);
+    shoe.position.set(cx, bY + 0.03, cz); scene.add(shoe);
+    const cap = new THREE.Mesh(
+      new THREE.BoxGeometry(alongX ? len + 0.04 : 0.055, 0.045, alongX ? 0.055 : len + 0.04), railMat);
+    cap.position.set(cx, bY + 0.98, cz); scene.add(cap);
+    const pane = new THREE.Mesh(new THREE.PlaneGeometry(len, 0.89), balustradeGlassMat);
+    pane.position.set(cx, bY + 0.51, cz);
+    if (!alongX) pane.rotation.y = Math.PI / 2;
+    pane.renderOrder = 3;
+    scene.add(pane);
+    const posts = Math.max(2, Math.round(len / 2.6));
+    for (let i = 0; i <= posts; i++) {
+      const t = -len / 2 + (len / posts) * i;
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.98, 0.038), railMat);
+      post.position.set(alongX ? cx + t : cx, bY + 0.49, alongX ? cz : cz + t);
+      scene.add(post);
+    }
+  };
+  addBalustradeEdge(o.xMin, oCz, oL, false);
+  addBalustradeEdge(o.xMax, oCz, oL, false);
+  addBalustradeEdge(oCx, o.zMax, oW, true);
+  // 2층에서 계단 남쪽 개구부로 발을 헛디디지 않게 막는다 (계단 하강 시 중간에서 이미 1층으로 전환됨).
+  addCollider(oCx, o.zMax + 0.04, oW + 0.16, 0.16, 1);
+
+  // 바닥에 단단히 선 스틸 안내 스텔레(공중에 떠 보이지 않게)
+  const signX = stair.signSide === 'left' ? stair.xMin - 0.72 : stair.xMax + 0.72;
+  const signZ = stair.zBottom + 0.04;
+  const stele = new THREE.Mesh(new THREE.BoxGeometry(1.16, 1.52, 0.075), darkMat);
+  stele.position.set(signX, 0.76, signZ);
+  scene.add(stele);
+  const steleBase = new THREE.Mesh(new THREE.BoxGeometry(1.28, 0.04, 0.24), darkMat);
+  steleBase.position.set(signX, 0.02, signZ);
+  scene.add(steleBase);
+  const steleTrim = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.018, 0.085), bronzeMat);
+  steleTrim.position.set(signX, 1.52, signZ);
+  scene.add(steleTrim);
+  const steleShadow = new THREE.Mesh(new THREE.PlaneGeometry(1.65, 0.65), furnitureShadow);
+  steleShadow.rotation.x = -Math.PI / 2;
+  steleShadow.position.set(signX, 0.008, signZ);
+  steleShadow.renderOrder = 2;
+  scene.add(steleShadow);
+  const signLines = [
+    { text: stair.label || 'STAIRS · 2F', size: 0.106, weight: 600, spacing: 0.022, color: '#f3f0e8' },
+    { text: 'DAY 3 · DAY 4', size: 0.070, spacing: 0.022, color: '#c8bc9e' },
+  ];
+  for (const dir of [1, -1]) {
+    const face = textPlane(signLines, 1.06, 0.56, { bg: '#1b1d21', accent: '#a68f68' });
+    face.position.set(signX, 1.16, signZ + dir * 0.041);
+    if (dir < 0) face.rotation.y = Math.PI;
+    scene.add(face);
+  }
 }
 
 /* ═══════════════════ 2층 영상 상영실(시어터) ═══════════════════ */
@@ -1109,7 +1211,7 @@ function buildCinema(def, roomGroup) {
     // 동쪽 벽 (솔리드)
     wallBox(W / 2 + T / 2, yBase + WALL_H / 2, cz, T, WALL_H, L + 0.2, wallMat, true, def.floor),
   ]) shell.renderOrder = DRAW_AFTER_INTERIOR;
-  const innerMat = new THREE.MeshStandardMaterial({ color: 0x0e0f12, roughness: 0.95 });
+  const innerMat = cinemaWallMaterial(yBase, cz, W / 2);
   const westSeg = (segCz, segLen) => {
     if (segLen <= 0.02) return;
     const p = new THREE.Mesh(new THREE.PlaneGeometry(segLen, WALL_H), innerMat);
@@ -1170,30 +1272,24 @@ function buildCinema(def, roomGroup) {
   platLabel.userData.dynamic = true;    // 포털이 열릴 때 따로 사라진다
   challenge.signMesh = platLabel;
 
-  // 상영실 안내판
-  const sign = textPlane([
-    { text: 'CINEMA · シアター', size: 0.2, weight: 600, spacing: 0.06, color: '#e8e6e1' },
-    { text: '상영실 · 전체 기록 영상', size: 0.12, color: '#b6b2aa' },
-  ], 3.2, 0.9, { bg: '#17181c' });
-  sign.position.set(0, yBase + DOOR_H + 0.8, zFrom + T / 2 + 0.04);
-  scene.add(sign);
+  // 상영실 안내판 (입체 명판)
+  museumPlaque([
+    { text: 'CINEMA · シアター', size: 0.19, weight: 600, spacing: 0.06, color: '#f3f0e8' },
+    { text: '상영실 · 전체 기록 영상 · 上映室', size: 0.105, color: '#c5bcab' },
+  ], 3.3, 0.88, { x: 0, y: yBase + DOOR_H + 0.82, z: zFrom + T / 2, rotY: 0, bg: '#16181c' });
 
-  // ── 좌석: 스크린(서쪽)을 향한 벤치 3열, 중앙 통로는 비운다 ──
+  // ── 좌석: 스크린(서쪽)을 향한 오크 벤치 3열, 중앙 통로(1.7m)를 비운다 ──
   const rowX = [1.4, 2.9, 4.4];
-  const benchZ0 = cz - 3.2, benchZ1 = cz + 3.2;
+  const benchZ0 = cz - 3.8, benchZ1 = cz + 3.8;
+  const aisleHalf = 0.85;
   for (const bx of rowX) {
     for (const side of [-1, 1]) {
-      const z0 = side < 0 ? benchZ0 : 0.9;
-      const seatLen = side < 0 ? (0 - 0.9) - benchZ0 : benchZ1 - 0.9;
+      const z0 = side < 0 ? benchZ0 : cz + aisleHalf;
+      const seatLen = side < 0 ? (cz - aisleHalf) - benchZ0 : benchZ1 - (cz + aisleHalf);
       if (seatLen <= 0.6) continue;
       const seatCz = z0 + seatLen / 2;
-      const top = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.09, seatLen), woodMat);
-      top.position.set(bx, yBase + 0.42, seatCz); scene.add(top);
-      for (const dz of [-seatLen / 2 + 0.3, seatLen / 2 - 0.3]) {
-        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.375, 0.08), darkMat);
-        leg.position.set(bx, yBase + 0.1875, seatCz + dz); scene.add(leg);
-      }
-      addCollider(bx, seatCz, 0.5, seatLen, def.floor);
+      addOakBench(scene, { x: bx, y: yBase, z: seatCz, width: 0.52, length: seatLen, planks: 2, shadowMat: furnitureShadow });
+      addCollider(bx, seatCz, 0.54, seatLen, def.floor);
     }
   }
 
@@ -1261,6 +1357,7 @@ function buildCinema(def, roomGroup) {
     const near = cinemaCtl.isNear();
     cinemaCtl.update(dt, near, !controlsActive || viewerOpen || document.hidden);
     cinemaWatchBtn.hidden = !near || !controlsActive || viewerOpen;
+    document.body.classList.toggle('cinema-prompt', !cinemaWatchBtn.hidden);
   };
 
 }
@@ -1483,6 +1580,7 @@ function buildMuseum(manifest) {
   }
 
   /* ── 층별 바닥과 2층 슬래브 ── */
+  const day2WindowBounds = { zMin: stairways[1].zBottom + 1.2, zMax: dayDefs[1].zFrom - 3.2 };
   const lighting = [];
   for (const defs of floorDefs) {
     const yBase = defs[0].elevation;
@@ -1493,7 +1591,8 @@ function buildMuseum(manifest) {
     const floorMat = new THREE.MeshStandardMaterial({
       map: floorTexI, roughness: 0.3, metalness: 0.06, envMapIntensity: 0.85,
     });
-    lighting.push(createGalleryLighting(defs.filter(d => d.type === 'hall'), floorMat, WALL_H, IS_TOUCH, graphicsLevel));
+    lighting.push(createGalleryLighting(defs.filter(d => d.type === 'hall'), floorMat, WALL_H, IS_TOUCH, graphicsLevel,
+      defs[0].floor === 0 ? day2WindowBounds : null));
     if (defs[0].floor === 1) upperFloorMaterial = floorMat;
     const fullZMin = zEnd - 4, fullZMax = 18;
     const openings = stairways.map(stairOpening);
@@ -1535,6 +1634,7 @@ function buildMuseum(manifest) {
   for (const stair of stairways) buildStaircase(stair);
 
   let lobbyFinish = null;
+  let upperLobbyFinish = null;
   for (const def of roomDefs) {
     const { W, L, zFrom, zTo } = def;
     const yBase = def.elevation;
@@ -1545,9 +1645,9 @@ function buildMuseum(manifest) {
     def.group = roomGroup;
 
     const gallery = def.type === 'hall' ? lighting[def.floor] : null;
-    // 1층 천장은 계단실 개구부를 비운다. 로비와 전시실은 천장 재질에 조명까지 합친다.
+    // 1층 천장은 계단실 개구부를 비운다. 로비·전시실·상영실 모두 천장 재질에 조명·음향 리듬을 합친다.
     const ceilMat = gallery?.ceiling ?? (def.type === 'lobby' ? lobbyCeiling()
-      : new THREE.MeshBasicMaterial({ color: 0x14151a, side: THREE.BackSide }));
+      : cinemaCeilingMaterial(cz, W / 2));
     const xEdge = W / 2 + T;
     const ceilingOpenings = def.floor === 0 ? stairways.map(stairOpening) : [];
     const ceilingRects = rectsAroundOpenings(-xEdge, xEdge, zTo, zFrom, ceilingOpenings);
@@ -1561,11 +1661,15 @@ function buildMuseum(manifest) {
     if (def.type === 'cinema') {
       buildCinema(def, roomGroup);
     } else if (def.type === 'lobby') {
-      const finish = def.upper ? null : createLobbyFinish({ sun: sun.position,
-        stair: PRIMARY_STAIR, mobile: IS_TOUCH, graphicsLevel });
-      const lobbyConcrete = (width, height) => finish
-        ? finish.concreteMaterial(width, height) : concreteMat(width / 4, height / 4);
-      if (finish) {
+      const finish = def.upper
+        ? createUpperLobbyFinish({ sun: sun.position, stair: PRIMARY_STAIR, elevation: yBase, mobile: IS_TOUCH })
+        : createLobbyFinish({ sun: sun.position, stair: PRIMARY_STAIR, mobile: IS_TOUCH, graphicsLevel });
+      const lobbyConcrete = (width, height) => finish.concreteMaterial(width, height);
+      if (def.upper) {
+        upperLobbyFinish = finish;
+        scene.add(finish.group);
+        finish.addColliders(addCollider);
+      } else {
         lobbyFinish = finish;
         lobbyAtmosphere = finish.group;
         scene.add(lobbyAtmosphere);
@@ -1577,9 +1681,21 @@ function buildMuseum(manifest) {
       // 남쪽 벽
       wallBox(0, yBase + WALL_H / 2, zFrom + T / 2, W + T * 2, WALL_H, T,
         lobbyConcrete(W, WALL_H), true, def.floor);
-      // 동쪽: 유리벽 (하단 60cm 콘크리트 + 유리)
+      // 동쪽: 유리벽 (하단 60cm 콘크리트 + 다크 스틸 창대·헤더 + 유리 + 외부 캔틸레버 처마)
       wallBox(W / 2 + T / 2, yBase + 0.3, cz, T, 0.6, L + 0.2,
         lobbyConcrete(L, 2), false, def.floor);
+      const sillTrim = new THREE.Mesh(new THREE.BoxGeometry(T + 0.08, 0.055, L + 0.2), darkMat);
+      sillTrim.position.set(W / 2 + T / 2, yBase + 0.615, cz); scene.add(sillTrim);
+      const headTrim = new THREE.Mesh(new THREE.BoxGeometry(T + 0.08, 0.08, L + 0.2), darkMat);
+      headTrim.position.set(W / 2 + T / 2, yBase + WALL_H - 0.04, cz); scene.add(headTrim);
+      // 다이센 산을 카메라 뷰파인더처럼 액자화하는 깊은 외부 콘크리트 처마(高松伸 오마주)
+      const eaveW = def.upper ? 2.1 : 1.7;
+      const eave = finishMesh(new THREE.BoxGeometry(eaveW, 0.24, L + 0.8), concreteMat(L / 4, 0.6));
+      eave.position.set(W / 2 + T + eaveW / 2, yBase + WALL_H - 0.12, cz);
+      scene.add(eave);
+      const fascia = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.26, L + 0.84), darkMat);
+      fascia.position.set(W / 2 + T + eaveW + 0.02, yBase + WALL_H - 0.12, cz);
+      scene.add(fascia);
       const glass = glassPane(L + 0.2, WALL_H - 0.6);
       glass.position.set(W / 2 + T / 2, yBase + (WALL_H - 0.6) / 2 + 0.6, cz);
       scene.add(glass);
@@ -1591,22 +1707,22 @@ function buildMuseum(manifest) {
         wallBox(W / 2 + T / 2, yBase + WALL_H / 2, mz, 0.12, WALL_H, 0.12,
           darkMat, false, def.floor);
       }
-      // 타이틀 벽 텍스트
+      // 타이틀 벽: 조명 아래 선명하게 읽히는 건축 입체 명판(다크 슬레이트 + 브론즈 라인 + 상아빛 타이포)
       const titleLines = def.upper ? [
-        { text: '2F GALLERY', size: 0.32, weight: 500, spacing: 0.08, color: '#2f2f2d' },
-        { text: 'DAY 3 · DAY 4', size: 0.18, weight: 400, spacing: 0.05, color: '#55524d' },
-        { text: '2026 국제교류 · 国際交流', size: 0.15, color: '#77746e' },
+        { text: '2F GALLERY · OBSERVATORY', size: 0.24, weight: 600, spacing: 0.08, color: '#f4f0e8' },
+        { text: 'CINEMA · DAY 3 · DAY 4', size: 0.15, weight: 400, spacing: 0.06, color: '#d4c3a1' },
+        { text: '2026 국제교류 · 国際交流 · 逆さ大山', size: 0.12, color: '#aba79e' },
       ] : [
-        { text: '요나고미나미고등학교 × 설악고등학교', size: 0.21, weight: 300, spacing: 0.02, color: '#2f2f2d' },
-        { text: '米子南高等学校 × 雪嶽高等学校', size: 0.165, weight: 300, spacing: 0.05, color: '#45423e' },
-        { text: '2026 국제교류 · 国際交流', size: 0.185, weight: 500, spacing: 0.04, color: '#45423e' },
-        { text: 'YONAGO MINAMI HIGH SCHOOL × SEORAK HIGH SCHOOL', size: 0.075, color: '#77746e' },
-        { text: '2026. 7. 12 – 15', size: 0.12, color: '#55524d' },
+        { text: '요나고미나미고등학교 × 설악고등학교', size: 0.20, weight: 500, spacing: 0.025, color: '#f5f2eb' },
+        { text: '米子南高等学校 × 雪嶽高等学校', size: 0.15, weight: 400, spacing: 0.045, color: '#dcd4c5' },
+        { text: '2026 국제교류 · 国際交流', size: 0.17, weight: 600, spacing: 0.045, color: '#ebd8b2' },
+        { text: 'YONAGO MINAMI HIGH SCHOOL × SEORAK HIGH SCHOOL', size: 0.09, spacing: 0.025, color: '#c7c1b6' },
+        { text: '2026. 7. 12 – 15', size: 0.12, spacing: 0.06, color: '#d5d0c5' },
       ];
-      const title = textPlane(titleLines, 7, def.upper ? 2.4 : 2.8);
-      title.position.set(-W / 2 + 0.01, yBase + 2.5, cz);
-      title.rotation.y = Math.PI / 2;
-      scene.add(title);
+      museumPlaque(titleLines, def.upper ? 5.6 : 6.4, def.upper ? 2.0 : 2.55, {
+        x: -W / 2 + 0.005, y: yBase + 2.55, z: cz, rotY: Math.PI / 2,
+        bg: '#1b1d21', accent: '#a8916a', border: 'rgba(255,255,255,0.11)', depth: 0.045,
+      });
 
       if (!def.upper) {
         daisenLandscape = createDaisenLandscape({ scene, camera,
@@ -1654,11 +1770,20 @@ function buildMuseum(manifest) {
         wallBox(eastX, yBase + WALL_H / 2, (zFrom + bayS) / 2, T, WALL_H, sLen,
           concreteMat(sLen / 4, WALL_H / 4), true, def.floor);
         innerEast((zFrom + bayS) / 2, sLen);
-        // 창: 낮은 콘크리트 턱 + 유리 + 상부 인방
+        // 창: 낮은 콘크리트 턱 + 다크 알루미늄 창대·헤더 + 유리 + 외부 처마
         wallBox(eastX, yBase + 0.375, bayCz, T, 0.75, bayLen,
           concreteMat(bayLen / 4, 0.6), false, def.floor);
         wallBox(eastX, yBase + (3.4 + WALL_H) / 2, bayCz, T, WALL_H - 3.4, bayLen,
           concreteMat(bayLen / 4, 1.2), false, def.floor);
+        // 창턱 상단·상부 인방의 얇은 다크 메탈 프레임(콘크리트 UV 늘어짐 차단 및 창호 디테일)
+        const baySill = new THREE.Mesh(new THREE.BoxGeometry(T + 0.08, 0.055, bayLen + 0.04), darkMat);
+        baySill.position.set(eastX, yBase + 0.76, bayCz); scene.add(baySill);
+        const bayHead = new THREE.Mesh(new THREE.BoxGeometry(T + 0.08, 0.065, bayLen + 0.04), darkMat);
+        bayHead.position.set(eastX, yBase + 3.41, bayCz); scene.add(bayHead);
+        const bayEave = finishMesh(new THREE.BoxGeometry(1.45, 0.20, bayLen + 0.4), concreteMat(bayLen / 4, 0.5));
+        bayEave.position.set(eastX + T / 2 + 0.72, yBase + 3.54, bayCz); scene.add(bayEave);
+        const bayFascia = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.22, bayLen + 0.44), darkMat);
+        bayFascia.position.set(eastX + T / 2 + 1.46, yBase + 3.54, bayCz); scene.add(bayFascia);
         addCollider(eastX, bayCz, T, bayLen, def.floor);
         const bayGlass = glassPane(bayLen, 2.65);
         bayGlass.position.set(eastX, yBase + 0.75 + 2.65 / 2, bayCz);
@@ -1669,15 +1794,6 @@ function buildMuseum(manifest) {
           wallBox(eastX, yBase + WALL_H / 2, bayN + (bayLen / posts) * i, 0.12, WALL_H, 0.12,
             darkMat, false, def.floor);
         }
-        // 외부: 수면과 다이센 배경 (로비 앞 풍경의 연장)
-        const pool = daisenLandscape.water;
-        const poolEdge = pool.position.x - pool.geometry.parameters.width / 2;
-        const bayWater = new THREE.Mesh(new THREE.PlaneGeometry(poolEdge - W / 2, bayLen + 10), pool.material);
-        bayWater.rotation.x = -Math.PI / 2;
-        bayWater.position.set((W / 2 + poolEdge) / 2, pool.position.y, bayCz);
-        // 창턱(외벽)에 가려지는 부분이 있어 외벽 다음에, 밑에 깔린 바닥·연못·둔덕을 가리므로 그보다는 먼저 그린다.
-        bayWater.renderOrder = DRAW_AFTER_INTERIOR;
-        scene.add(bayWater);
       } else {
         wallBox(eastX, yBase + WALL_H / 2, cz - extS / 2, T, WALL_H, L + extS,
           concreteMat(L / 4, WALL_H / 4), true, def.floor);
@@ -1725,17 +1841,9 @@ function buildMuseum(manifest) {
         lineList.push({ len: pLen - 0.8,
           slot: (t) => ({ x: 0.19, y: yBase + 1.6, z: (pCz + pLen / 2 - 0.4) - t, rotY: Math.PI / 2 }) });
       } else {
-        // 가벽 없는 방: 중앙 벤치 (나무 상판 + 금속 다리)
-        const benchTop = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.09, 2.6), woodMat);
-        benchTop.position.set(0, yBase + 0.42, cz); scene.add(benchTop);
-        for (const dz of [-1.1, 1.1]) {
-          const leg = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.375, 0.08), darkMat);
-          leg.position.set(0, yBase + 0.1875, cz + dz); scene.add(leg);
-        }
-        const bShadow = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 3.4), furnitureShadow);
-        bShadow.rotation.x = -Math.PI / 2; bShadow.position.set(0, yBase + 0.006, cz);
-        bShadow.renderOrder = 2; scene.add(bShadow);
-        addCollider(0, cz, 0.55, 2.6, def.floor);
+        // 가벽 없는 방: 로비와 같은 오크 슬랫 중앙 벤치
+        addOakBench(scene, { x: 0, y: yBase, z: cz, width: 0.68, length: 2.8, planks: 3, shadowMat: furnitureShadow });
+        addCollider(0, cz, 0.68, 2.8, def.floor);
       }
       // 동쪽 벽: 계단실과 겹치는 구간은 비워 둔다.
       // Day 2는 북쪽 끝이 영상 투사 벽이 되므로 계단 바로 앞까지 최대한 길게 쓴다.
@@ -1831,14 +1939,11 @@ function buildMuseum(manifest) {
       });
       daySegments[def.day] = seg;
 
-      // 입구 위 방 이름
-      const sign = textPlane([
-        { text: `${def.floor + 1}F · DAY ${def.day}`, size: 0.27, weight: 600, spacing: 0.08, color: '#2f2f2d' },
-        { text: def.label.replace(/^\dF · Day \d · /, ''), size: 0.15, color: '#77746e' },
-      ], 3.4, 1.0);
-      sign.position.set(0, yBase + DOOR_H + 0.85, zFrom + T / 2 + 0.04);
-      sign.rotation.y = 0; // 남쪽(입구쪽)에서 보이게
-      scene.add(sign);
+      // 입구 위 방 이름 (통일된 건축 명판 디자인)
+      museumPlaque([
+        { text: `${def.floor + 1}F · DAY ${def.day}`, size: 0.23, weight: 600, spacing: 0.08, color: '#f3f0e8' },
+        { text: def.label.replace(/^\dF · Day \d · /, ''), size: 0.135, spacing: 0.03, color: '#cbbda2' },
+      ], 3.3, 0.92, { x: 0, y: yBase + DOOR_H + 0.85, z: zFrom + T / 2, rotY: 0, bg: '#1a1c20' });
     }
 
     adoptRoomObjects(def, firstChild);
@@ -1854,10 +1959,32 @@ function buildMuseum(manifest) {
       const z = defs[i].zFrom;
       const w = Math.max(defs[i - 1].W, defs[i].W);
       const firstChild = scene.children.length;
+      const lobbyWallFinish = i === 1 && (defs[i].floor === 0 ? lobbyFinish : upperLobbyFinish);
       dividerWall(z, -w / 2 - T, w / 2 + T,
-        i === 1 && defs[i].floor === 0 && lobbyFinish
-          ? lobbyFinish.concreteMaterial((w - DOOR_W) / 2, WALL_H)
+        lobbyWallFinish
+          ? lobbyWallFinish.concreteMaterial((w - DOOR_W) / 2, WALL_H)
           : concreteMat(w / 6, WALL_H / 4), defs[i].floor, defs[i].elevation);
+      // 2층 자연 관람 동선(Day 3 → Day 4 → Cinema → 2F 로비)의 북쪽 면에도 출입구 명판을 둔다.
+      if (defs[i].floor === 1) {
+        const southRoom = defs[i - 1];
+        const revLines = southRoom.type === 'hall'
+          ? [
+              { text: `2F · DAY ${southRoom.day}`, size: 0.22, weight: 600, spacing: 0.08, color: '#f3f0e8' },
+              { text: southRoom.label.replace(/^\dF · Day \d · /, ''), size: 0.13, spacing: 0.03, color: '#cbbda2' },
+            ]
+          : southRoom.type === 'cinema'
+            ? [
+                { text: 'CINEMA · シアター', size: 0.19, weight: 600, spacing: 0.06, color: '#f3f0e8' },
+                { text: '상영실 · 전체 기록 영상 · 上映室', size: 0.105, color: '#c5bcab' },
+              ]
+            : [
+                { text: '2F · UPPER HALL', size: 0.20, weight: 600, spacing: 0.07, color: '#f3f0e8' },
+                { text: '다이센 전망 라운지 · 1F 계단 · 階段', size: 0.11, color: '#cbbda2' },
+              ];
+        museumPlaque(revLines, 3.3, 0.88, {
+          x: 0, y: defs[i].elevation + DOOR_H + 0.82, z: z - T / 2, rotY: Math.PI, bg: '#1a1c20',
+        });
+      }
       adoptRoomObjects(defs[i], firstChild);
     }
     const last = defs[defs.length - 1];
@@ -1948,6 +2075,7 @@ window.addEventListener('blur', () => {
 const startEl = document.getElementById('start');
 const enterBtn = document.getElementById('enterBtn');
 const crosshairEl = document.getElementById('crosshair');
+const reticleHintEl = document.getElementById('reticleHint');
 const roomLabelEl = document.getElementById('roomLabel');
 const hintEl = document.getElementById('hint');
 const touchUIEl = document.getElementById('touchUI');
@@ -2445,6 +2573,8 @@ const viewerEl = document.getElementById('viewer');
 const viewerBody = document.getElementById('viewerBody');
 const viewerCap = document.getElementById('viewerCap');
 const viewerCloseBtn = document.getElementById('viewerClose');
+const viewerPrevBtn = document.getElementById('viewerPrev');
+const viewerNextBtn = document.getElementById('viewerNext');
 const cinemaWatchBtn = document.getElementById('cinemaWatch');
 const cinemaToolbar = document.getElementById('cinemaToolbar');
 const cinemaQuality = document.getElementById('cinemaQuality');
@@ -2454,6 +2584,8 @@ const cinemaStatus = document.getElementById('cinemaStatus');
 let viewerOpen = false;
 let controlsBeforeViewer = false;
 let viewerReturnFocus = null;
+let viewerNavList = null;
+let viewerNavIndex = -1;
 let cinemaViewing = null;
 let cinemaBackdropFrame = 0;
 
@@ -2611,17 +2743,7 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
-function openViewer(art, trigger = null) {
-  viewerOpen = true;
-  controlsBeforeViewer = controlsActive;
-  viewerReturnFocus = trigger || document.activeElement;
-  controlsActive = false;
-  touchUIEl.inert = true;
-  if (!galleryPanel.hidden) {
-    galleryPanel.inert = true;
-    galleryPanel.setAttribute('aria-hidden', 'true');
-  }
-  if (document.pointerLockElement) document.exitPointerLock();
+function renderViewerArt(art) {
   clearViewerMedia();
   if (!art) {
     // 극장 집중 감상의 내용은 renderCinemaItem에서 채운다.
@@ -2640,12 +2762,46 @@ function openViewer(art, trigger = null) {
   }
   viewerCap.textContent = art ? art.specialLabel
     || `${art.dayLabel}  ·  No.${String(art.idxInDay).padStart(3, '0')}` : 'CINEMA';
+  const canStep = Boolean(art && viewerNavList && viewerNavList.length > 1 && viewerNavIndex >= 0);
+  viewerPrevBtn.hidden = !canStep;
+  viewerNextBtn.hidden = !canStep;
+}
+
+function stepViewer(delta) {
+  if (!viewerOpen || cinemaViewing || !viewerNavList || viewerNavList.length < 2 || viewerNavIndex < 0) return;
+  viewerNavIndex = (viewerNavIndex + delta + viewerNavList.length) % viewerNavList.length;
+  renderViewerArt(viewerNavList[viewerNavIndex]);
+}
+
+function openViewer(art, trigger = null, navList = null) {
+  viewerOpen = true;
+  controlsBeforeViewer = controlsActive;
+  viewerReturnFocus = trigger || document.activeElement;
+  controlsActive = false;
+  touchUIEl.inert = true;
+  if (!galleryPanel.hidden) {
+    galleryPanel.inert = true;
+    galleryPanel.setAttribute('aria-hidden', 'true');
+  }
+  if (document.pointerLockElement) document.exitPointerLock();
+  if (art && !art.specialLabel) {
+    viewerNavList = navList || artworks.filter(a => a.item.day === art.item.day);
+    viewerNavIndex = viewerNavList.indexOf(art);
+  } else {
+    viewerNavList = null;
+    viewerNavIndex = -1;
+  }
+  renderViewerArt(art);
   viewerEl.classList.add('show');
   viewerEl.setAttribute('aria-hidden', 'false');
   viewerCloseBtn.focus();
 }
 function closeViewer() {
   viewerOpen = false;
+  viewerNavList = null;
+  viewerNavIndex = -1;
+  viewerPrevBtn.hidden = true;
+  viewerNextBtn.hidden = true;
   clearViewerMedia();
   if (cinemaViewing) {
     player.pos.copy(cinemaViewing.position); player.floor = cinemaViewing.floor;
@@ -2668,10 +2824,18 @@ function closeViewer() {
   viewerReturnFocus = null;
 }
 viewerCloseBtn.addEventListener('click', closeViewer);
+viewerPrevBtn.addEventListener('click', () => stepViewer(-1));
+viewerNextBtn.addEventListener('click', () => stepViewer(1));
 viewerEl.addEventListener('click', (e) => { if (e.target === viewerEl) closeViewer(); });
 document.addEventListener('keydown', (e) => {
-  if (e.code === 'Escape' && viewerOpen) { e.preventDefault(); closeViewer(); return; }
-  if (e.code !== 'Tab' || !viewerOpen) return;
+  if (!viewerOpen) return;
+  if (e.code === 'Escape') { e.preventDefault(); closeViewer(); return; }
+  if (!cinemaViewing && (e.code === 'ArrowLeft' || e.code === 'ArrowRight')) {
+    e.preventDefault();
+    stepViewer(e.code === 'ArrowLeft' ? -1 : 1);
+    return;
+  }
+  if (e.code !== 'Tab') return;
   const focusable = [...viewerEl.querySelectorAll('button, input, select, textarea, video[controls]')]
     .filter((el) => !el.disabled && el.getClientRects().length);
   if (!focusable.length) return;
@@ -2739,11 +2903,13 @@ function build2DGallery(manifest) {
 
   // 3D 생성 결과와 독립적으로 목록을 만들어 WebGL이 없어도 사용할 수 있다.
   const dayCounts = new Map();
+  const list2D = [];
   for (const item of manifest.items) {
     const idxInDay = (dayCounts.get(item.day) || 0) + 1;
     dayCounts.set(item.day, idxInDay);
     const art = { item, idxInDay, isVideo: item.type === 'video',
       dayLabel: biDay(manifest.days[item.day - 1]) };
+    list2D.push(art);
     const itemWrap = document.createElement('div');
     itemWrap.setAttribute('role', 'listitem');
     itemWrap.dataset.day = String(art.item.day);
@@ -2760,7 +2926,11 @@ function build2DGallery(manifest) {
     const type = document.createElement('span');
     type.className = 'galleryCardType'; type.textContent = art.isVideo ? 'VIDEO' : 'PHOTO';
     meta.append(label, type); button.append(image, meta); itemWrap.appendChild(button);
-    button.addEventListener('click', () => openViewer(art, button));
+    button.addEventListener('click', () => {
+      const activeDay = Number(galleryFilters.querySelector('button[aria-pressed="true"]')?.dataset.day || 0);
+      const nav = activeDay ? list2D.filter(a => a.item.day === activeDay) : list2D;
+      openViewer(art, button, nav);
+    });
     galleryGrid.appendChild(itemWrap);
   }
 }
@@ -3180,22 +3350,58 @@ secretForm.addEventListener('submit', async (e) => {
 
 /* 레이캐스트로 작품 찾기 */
 const raycaster = new THREE.Raycaster();
-function tryViewAt(sx, sy) {
-  const ndc = new THREE.Vector2((sx / window.innerWidth) * 2 - 1, -(sy / window.innerHeight) * 2 + 1);
-  raycaster.setFromCamera(ndc, camera);
+const pickNdc = new THREE.Vector2();
+function pickTargetAt(sx, sy) {
+  pickNdc.set((sx / window.innerWidth) * 2 - 1, -(sy / window.innerHeight) * 2 + 1);
+  raycaster.setFromCamera(pickNdc, camera);
   raycaster.far = 7;
   const meshes = [];
-  for (const a of artworks) if (a.group.parent && a.pos.distanceTo(player.pos) < 8) meshes.push(a.plane);
+  for (const a of artworks) if (a.group.parent && a.group.visible && a.pos.distanceTo(player.pos) < 8) meshes.push(a.plane);
   if (secretProjectionCtl?.canInteract()) meshes.push(secretProjectionCtl.plane);
   if (guestbookScreen && player.floor === 0) meshes.push(guestbookScreen.plane);
   const hits = raycaster.intersectObjects(meshes, false);
   if (cinemaCtl?.isNear()) {
     raycaster.far = 14;
     const cinemaHit = raycaster.intersectObject(cinemaInfo.screenBase, false)[0];
-    if (cinemaHit && (!hits.length || cinemaHit.distance < hits[0].distance)) { openCinemaViewer(); return; }
+    if (cinemaHit && (!hits.length || cinemaHit.distance < hits[0].distance)) {
+      return { kind: 'cinema', label: '극장 집중 감상 · シアター集中鑑賞' };
+    }
   }
-  if (hits[0]?.object === guestbookScreen?.plane) openGuestbook();
-  else if (hits.length) openViewer(hits[0].object.userData.art);
+  if (hits[0]?.object === guestbookScreen?.plane) {
+    return { kind: 'guestbook', label: '방명록 열기 · ゲストブックを開く' };
+  }
+  if (hits.length) {
+    const art = hits[0].object.userData.art;
+    const label = art.specialLabel
+      || `${art.dayLabel} · No.${String(art.idxInDay).padStart(3, '0')} · ${art.isVideo ? '영상 감상' : '사진 감상'}`;
+    return { kind: 'art', art, label };
+  }
+  return null;
+}
+function tryViewAt(sx, sy) {
+  const target = pickTargetAt(sx, sy);
+  if (!target) return;
+  if (target.kind === 'cinema') openCinemaViewer();
+  else if (target.kind === 'guestbook') openGuestbook();
+  else openViewer(target.art);
+}
+let lastReticleCheck = 0;
+function updateReticle(now) {
+  if (IS_TOUCH || !controlsActive || viewerOpen || autoTour.active || !renderer) {
+    crosshairEl.classList.remove('active');
+    reticleHintEl.classList.remove('show');
+    return;
+  }
+  if (now - lastReticleCheck < 120) return;
+  lastReticleCheck = now;
+  const target = pickTargetAt(window.innerWidth / 2, window.innerHeight / 2);
+  crosshairEl.classList.toggle('active', Boolean(target));
+  if (target) {
+    if (reticleHintEl.textContent !== target.label) reticleHintEl.textContent = target.label;
+    reticleHintEl.classList.add('show');
+  } else {
+    reticleHintEl.classList.remove('show');
+  }
 }
 renderer?.domElement.addEventListener('click', () => {
   if (controlsActive && document.pointerLockElement === renderer.domElement) {
@@ -3665,7 +3871,9 @@ function loop() {
   updateChallenge();
   updateVisitorTraces();
   finishLoads(controlsActive && !viewerOpen ? 1 : Infinity);
-  updateRooms(performance.now());
+  const now = performance.now();
+  updateRooms(now);
+  updateReticle(now);
   updateBgm(dt);
   if (cinemaCtl) cinemaCtl.tick(dt);
   if (secretProjectionCtl) secretProjectionCtl.update();

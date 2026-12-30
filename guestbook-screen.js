@@ -47,6 +47,26 @@ export function shuffleEntries(entries, previousId = null, random = Math.random)
 // 좌우도 화면 끝에서 띄운다. 끝까지 덮으면 가림막이 4mm 앞에 있는 만큼 액자 안쪽 모서리를 살짝 넘어간다.
 const BODY_TOP = 200, BODY_BOTTOM = 806, BODY_INSET = 40;
 
+function makeWallShadowTexture() {
+  const size = 64;
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dx = Math.max(0, Math.abs((x + 0.5) / size - 0.5) - 0.34) / 0.16;
+      const dy = Math.max(0, Math.abs((y + 0.5) / size - 0.5) - 0.34) / 0.16;
+      const d = Math.hypot(dx, dy);
+      const a = Math.max(0, Math.min(1, 1 - d));
+      const idx = (y * size + x) * 4;
+      data[idx] = 18; data[idx + 1] = 16; data[idx + 2] = 14;
+      data[idx + 3] = Math.round(a * a * 115);
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size);
+  tex.minFilter = tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export function createGuestbookScreen() {
   const canvas = document.createElement('canvas');
   canvas.width = 1536; canvas.height = 960;
@@ -59,9 +79,18 @@ export function createGuestbookScreen() {
   // 1층 남쪽 벽, 로비 계단 출발점 옆. 북쪽(로비 안)을 향한다.
   group.position.set(4.5, 2.55, 13.88);
   group.rotation.y = Math.PI;
-  const frame = new THREE.Mesh(new THREE.BoxGeometry(4.94, 3.14, 0.10),
-    new THREE.MeshStandardMaterial({ color: 0x544e45, roughness: 0.65 }));
+  const wallShadow = new THREE.Mesh(new THREE.PlaneGeometry(5.55, 3.72),
+    new THREE.MeshBasicMaterial({ map: makeWallShadowTexture(), transparent: true, depthWrite: false, toneMapped: false }));
+  wallShadow.position.set(0, -0.05, -0.045);
+  wallShadow.renderOrder = 1;
+  wallShadow.raycast = () => {};
+  group.add(wallShadow);
+  const frame = new THREE.Mesh(new THREE.BoxGeometry(5.04, 3.24, 0.10),
+    new THREE.MeshStandardMaterial({ color: 0x262523, roughness: 0.42, metalness: 0.35 }));
   group.add(frame);
+  const innerTrim = new THREE.Mesh(new THREE.BoxGeometry(4.86, 3.06, 0.106),
+    new THREE.MeshStandardMaterial({ color: 0x8d7b60, roughness: 0.48, metalness: 0.42 }));
+  group.add(innerTrim);
   const plane = new THREE.Mesh(new THREE.PlaneGeometry(4.8, 3),
     new THREE.MeshBasicMaterial({ map: texture, toneMapped: false }));
   plane.position.z = 0.06;
@@ -84,10 +113,15 @@ export function createGuestbookScreen() {
     const slide = slides[index];
     painted = { slide, paused };
     ctx.fillStyle = '#f7f3e9'; ctx.fillRect(0, 0, 1536, 960);
+    // 미세한 전시 벽면 액자 테두리 여백과 상단 브론즈 포인트 바
+    ctx.fillStyle = '#ebe4d6';
+    ctx.fillRect(0, 0, 1536, 22); ctx.fillRect(0, 938, 1536, 22);
+    ctx.fillRect(0, 0, 22, 960); ctx.fillRect(1514, 0, 22, 960);
+    ctx.fillStyle = '#a6906c'; ctx.fillRect(100, 42, 64, 3);
     ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
     ctx.fillStyle = '#85765c'; ctx.font = `500 23px ${font}`;
-    ctx.fillText('2026  ·  YONAGO × SEORAK', 100, 78);
-    ctx.fillStyle = '#373b35'; ctx.font = `600 51px ${font}`;
+    ctx.fillText('2026  ·  YONAGO × SEORAK', 100, 82);
+    ctx.fillStyle = '#30342f'; ctx.font = `600 51px ${font}`;
     ctx.fillText('교류의 기억', 100, 153);
     ctx.fillStyle = '#7a7c70'; ctx.font = `400 26px ${font}`;
     ctx.fillText('交流の思い出', 404, 150);

@@ -133,13 +133,17 @@
     display: none; gap: 8px; align-items: center;
   }
   body.playing #hudRight { display: flex; }
-  #graphicsHud, #floorNav {
+  #graphicsWrap, #floorNav {
     border: 1px solid rgba(255,255,255,.15);
     border-radius: 999px; background: rgba(16,18,22,.50);
     backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
   }
+  #graphicsWrap { display: inline-flex; align-items: center; gap: 4px; padding-right: 9px; }
   #floorNav { display: flex; gap: 4px; padding: 4px; }
-  #graphicsHud { font-size: 11.5px; padding: 8px 10px; color: rgba(244,240,232,.86); }
+  #graphicsHud {
+    font-size: 11.5px; padding: 8px 6px 8px 11px; color: rgba(244,240,232,.86);
+    background: transparent; border: 0; border-radius: 999px;
+  }
   #hudLeft {
     position: fixed; top: calc(14px + env(safe-area-inset-top)); left: 16px; z-index: 12;
     display: none; gap: 7px;
@@ -147,15 +151,24 @@
   body.playing #hudLeft { display: flex; }
   #hudLeft button {
     display: inline-flex; align-items: center; gap: 6px;
-    padding: 8px 14px; border: 1px solid rgba(255,255,255,.15);
+    padding: 8px 12px 8px 13px; border: 1px solid rgba(255,255,255,.15);
     border-radius: 999px; background: rgba(16,18,22,.50);
     backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
-    color: rgba(242,238,230,.80); font-size: 11.5px; letter-spacing: .07em; cursor: pointer;
+    color: rgba(242,238,230,.80); font-size: 11.5px; letter-spacing: .06em; cursor: pointer;
     transition: background .16s ease, border-color .16s ease, color .16s ease;
   }
   #hudLeft button:hover {
     background: rgba(28,31,38,.68); border-color: rgba(255,255,255,.32); color: #fff;
   }
+  .hudKey {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 17px; height: 17px; padding: 0 4px; border-radius: 4px;
+    font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 9.5px; font-weight: 600;
+    line-height: 1; letter-spacing: 0; flex-shrink: 0;
+    color: rgba(235,222,196,.88); background: rgba(255,255,255,.09);
+    border: 1px solid rgba(255,255,255,.20);
+  }
+  body.touch .hudKey { display: none; }
   #traceSettings { margin: 12px auto 0; max-width: 580px; font-size: 12px; line-height: 1.7; color: #ccc6bc; }
   #traceSettings label { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
   #traceSettings input[type="checkbox"] { accent-color: #c8b288; width: 17px; height: 17px; }
@@ -180,11 +193,15 @@
     background: #e5c787; box-shadow: 0 0 6px rgba(229,199,135,.75);
   }
   #floorNav button {
-    min-width: 58px; padding: 7px 11px; border: 0; border-radius: 999px; cursor: pointer;
-    color: rgba(242,238,230,.74); background: transparent; font-size: 11px; letter-spacing: .08em;
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    min-width: 58px; padding: 7px 10px; border: 0; border-radius: 999px; cursor: pointer;
+    color: rgba(242,238,230,.74); background: transparent; font-size: 11px; letter-spacing: .07em;
     transition: background .15s ease, color .15s ease;
   }
   #floorNav button[aria-pressed="true"] { color: #16181c; background: #ede8dc; font-weight: 600; }
+  #floorNav button[aria-pressed="true"] .hudKey {
+    color: #2c271f; background: rgba(0,0,0,.09); border-color: rgba(0,0,0,.20);
+  }
 
   /* ── 사진 확대 오버레이 ─────────────────── */
   #viewer {
@@ -428,17 +445,19 @@
   #btnRun.on { background: rgba(120,190,255,.35); border-color: rgba(160,210,255,.8); }
   .tbtn:active { background: rgba(255,255,255,.28); }
 
-  @media (max-width: 1320px) {
+  @media (max-width: 1460px) {
     #roomLabel { top: calc(62px + env(safe-area-inset-top)); }
     #traceStatus { top: calc(100px + env(safe-area-inset-top)); }
   }
-  @media (max-width: 940px) {
+  @media (max-width: 1080px) {
     #hudRight { top: calc(58px + env(safe-area-inset-top)); }
-    #roomLabel { left: 16px; transform: none; max-width: calc(100vw - 418px);
+    #roomLabel { left: 16px; transform: none; max-width: calc(100vw - 448px);
       overflow: hidden; text-overflow: ellipsis; padding: 7px 9px; font-size: 10px; letter-spacing: .05em; }
   }
   @media (max-width: 520px) {
+    .hudKey { display: none; }
     #hudRight { left: 16px; justify-content: space-between; gap: 3px; }
+    #graphicsWrap { padding-right: 0; min-width: 0; }
     #graphicsHud { font-size: 11px; padding: 8px 4px; min-width: 0; }
     #floorNav { gap: 2px; padding: 3px; }
     #floorNav button { padding: 6px 7px; font-size: 10px; }
@@ -472,7 +491,8 @@
   <div class="line"></div>
   <div class="help" id="helpDesktop">
     <b>W A S D</b> · 이동 · 移動 &nbsp;&nbsp; <b>마우스</b> · 시점 · 視点 &nbsp;&nbsp; <b>SHIFT</b> · 달리기 · 走る &nbsp;&nbsp; <b>SPACE</b> · 점프 · ジャンプ<br>
-    <b>클릭</b> · 사진 감상 · 写真鑑賞 &nbsp;&nbsp; <b>1 / 2</b> · 층 이동 · 階移動 &nbsp;&nbsp; <b>T</b> · 자동 관람 · 自動観覧 &nbsp;&nbsp; <b>ESC</b> · 마우스 해제 · マウス解除
+    <b>클릭</b> · 사진 감상 · 写真鑑賞 &nbsp;&nbsp; <b>1 / 2</b> · 층 이동 · 階移動 &nbsp;&nbsp; <b>T</b> · 자동 관람 · 自動観覧 &nbsp;&nbsp; <b>ESC</b> · 마우스 해제 · マウス解除<br>
+    <b>G</b> · 방명록 · 芳名録 &nbsp;&nbsp; <b>F</b> · 발자국 · 足跡 &nbsp;&nbsp; <b>M</b> · BGM &nbsp;&nbsp; <b>Q</b> · 3D 화질 · 画質
   </div>
   <div class="help" id="helpTouch" style="display:none">
     <b>왼쪽 조이스틱</b> · 이동 · 移動 &nbsp;&nbsp; <b>오른쪽 드래그</b> · 시점 · 視点<br>
@@ -507,17 +527,17 @@
 <div id="roomLabel" aria-live="polite"></div>
 <div id="hint" aria-live="polite"></div>
 <div id="hudRight">
-  <select id="graphicsHud" class="graphicsSelect" aria-label="3D 그래픽 · 画質"></select>
+  <span id="graphicsWrap"><select id="graphicsHud" class="graphicsSelect" aria-label="3D 그래픽 · 画質 (Q)"></select><kbd class="hudKey" aria-hidden="true">Q</kbd></span>
   <nav id="floorNav" aria-label="전시층 이동 · フロア移動">
-    <button type="button" data-floor="0" aria-pressed="true">1F · DAY 1–2</button>
-    <button type="button" data-floor="1" aria-pressed="false">2F · DAY 3–4</button>
+    <button type="button" data-floor="0" aria-pressed="true"><span class="btnLabel">1F · DAY 1–2</span><kbd class="hudKey" aria-hidden="true">1</kbd></button>
+    <button type="button" data-floor="1" aria-pressed="false"><span class="btnLabel">2F · DAY 3–4</span><kbd class="hudKey" aria-hidden="true">2</kbd></button>
   </nav>
 </div>
 <div id="hudLeft">
-  <button id="autoBtn" type="button" aria-pressed="false" aria-label="자동 관람 켜기·끄기 · 自動観覧のオン・オフ">▶ 자동 · 自動</button>
-  <button id="guestbookHudBtn" type="button" aria-label="방명록 열기 · ゲストブックを開く">✍ 방명록 · 芳名録</button>
-  <button id="traceHudBtn" type="button" aria-pressed="true" aria-label="내 발자국 남기기 · 自分の足跡を残す">발자국 켜짐 · 足跡 ON</button>
-  <button id="bgmBtn" type="button" aria-pressed="false" aria-label="배경 음악 켜기·끄기 · BGMのオン・オフ">♪ BGM</button>
+  <button id="autoBtn" type="button" aria-pressed="false" aria-label="자동 관람 켜기·끄기 · 自動観覧のオン・オフ (T)"><span class="btnLabel">▶ 자동 · 自動</span><kbd class="hudKey" aria-hidden="true">T</kbd></button>
+  <button id="guestbookHudBtn" type="button" aria-label="방명록 열기 · ゲストブックを開く (G)"><span class="btnLabel">✍ 방명록 · 芳名録</span><kbd class="hudKey" aria-hidden="true">G</kbd></button>
+  <button id="traceHudBtn" type="button" aria-pressed="true" aria-label="내 발자국 남기기 · 自分の足跡を残す (F)"><span class="btnLabel">발자국 켜짐 · 足跡 ON</span><kbd class="hudKey" aria-hidden="true">F</kbd></button>
+  <button id="bgmBtn" type="button" aria-pressed="false" aria-label="배경 음악 켜기·끄기 · BGMのオン・オフ (M)"><span class="btnLabel">♪ BGM</span><kbd class="hudKey" aria-hidden="true">M</kbd></button>
 </div>
 
 <div id="traceStatus" role="status" hidden></div>

@@ -50,7 +50,7 @@ test('text inputs keep Space while game input still handles jumping', () => {
   const context = { document: { addEventListener: (n, fn) => handlers[n] = fn },
     window: { addEventListener() {} }, keys: {}, controlsActive: false, viewerOpen: false,
     autoTour: { active: false } };
-  vm.runInNewContext(main.slice(main.indexOf("document.addEventListener('keydown'"),
+  vm.runInNewContext(main.slice(main.indexOf('const AUTO_CANCEL_KEYS ='),
     main.indexOf('/* 데스크톱: 포인터 락 */')), context);
   const pressSpace = (input) => {
     let prevented = false;
@@ -64,6 +64,50 @@ test('text inputs keep Space while game input still handles jumping', () => {
   assert.equal(context.keys.Space, undefined);
   assert.equal(pressSpace(false), true);
   assert.equal(context.keys.Space, true);
+});
+
+test('HUD keyboard shortcuts trigger actions and ignore modifiers, repeats and text inputs', () => {
+  const handlers = {};
+  const calls = [];
+  const context = {
+    document: { addEventListener: (n, fn) => handlers[n] = fn },
+    window: { addEventListener() {} },
+    keys: {}, controlsActive: true, viewerOpen: false, autoTour: { active: false },
+    switchFloor: f => calls.push(['floor', f]),
+    startAutoTour: () => { context.autoTour.active = true; calls.push(['auto', true]); },
+    stopAutoTour: () => { context.autoTour.active = false; calls.push(['auto', false]); },
+    openGuestbook: () => calls.push(['guestbook']),
+    toggleTracesShortcut: () => calls.push(['traces']),
+    toggleBgmShortcut: () => calls.push(['bgm']),
+    cycleGraphicsMode: () => calls.push(['graphics']),
+  };
+  vm.runInNewContext(main.slice(main.indexOf('const AUTO_CANCEL_KEYS ='),
+    main.indexOf('/* 데스크톱: 포인터 락 */')), context);
+  const press = (code, extra = {}) => {
+    let prevented = false;
+    handlers.keydown({
+      code, repeat: false, ctrlKey: false, metaKey: false, altKey: false,
+      target: { closest: () => null }, preventDefault() { prevented = true; },
+      ...extra,
+    });
+    return prevented;
+  };
+  assert.equal(press('KeyG'), true);
+  press('KeyF');
+  press('KeyM');
+  press('KeyQ');
+  press('KeyT');
+  press('KeyT');
+  press('Digit2');
+  // 수식 키, 키 반복, 입력창 안에서는 HUD 단축키가 동작하지 않는다.
+  press('KeyG', { metaKey: true });
+  press('KeyF', { ctrlKey: true });
+  press('KeyM', { altKey: true });
+  press('KeyQ', { repeat: true });
+  press('KeyG', { target: { closest: () => true } });
+  assert.deepEqual(calls, [
+    ['guestbook'], ['traces'], ['bgm'], ['graphics'], ['auto', true], ['auto', false], ['floor', 1],
+  ]);
 });
 
 test('panel-driven unlock keeps start hidden but ESC still opens it', () => {

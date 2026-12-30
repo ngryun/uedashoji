@@ -2052,6 +2052,7 @@ let controlsActive = false;
 const AUTO_CANCEL_KEYS = ['KeyW', 'KeyA', 'KeyS', 'KeyD',
   'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'];
 document.addEventListener('keydown', (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (!controlsActive || viewerOpen || e.target?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
   keys[e.code] = true;
   if (e.code === 'Space') e.preventDefault();
@@ -2062,8 +2063,12 @@ document.addEventListener('keydown', (e) => {
     stopAutoTour();
     if (!IS_TOUCH && !document.pointerLockElement) lockPointer(); // 직접 조작으로 복귀
   }
-  if (!e.repeat && controlsActive && !viewerOpen && e.code === 'KeyT') {
-    autoTour.active ? stopAutoTour() : startAutoTour();
+  if (!e.repeat && controlsActive && !viewerOpen) {
+    if (e.code === 'KeyT') autoTour.active ? stopAutoTour() : startAutoTour();
+    else if (e.code === 'KeyG') { e.preventDefault(); openGuestbook(); }
+    else if (e.code === 'KeyF') toggleTracesShortcut();
+    else if (e.code === 'KeyM') toggleBgmShortcut();
+    else if (e.code === 'KeyQ') cycleGraphicsMode();
   }
 });
 document.addEventListener('keyup', (e) => { keys[e.code] = false; });
@@ -2313,11 +2318,24 @@ function applyGraphics() {
   graphicsMode.value = graphicsHud.value = graphics.mode;
   graphicsHud.title = `3D 그래픽 · 画質 — ${name}`;
 }
+function selectGraphicsMode(value, announce = false) {
+  graphics.select(value);
+  try { localStorage.setItem(GRAPHICS_KEY, graphics.mode); } catch {}
+  applyGraphics();
+  if (announce) {
+    const label = graphicsHud.options[graphicsHud.selectedIndex]?.textContent || graphics.mode;
+    showHint(`화질 변경 · ${label}`);
+  }
+}
+const GRAPHICS_MODES = ['auto', 'high', 'medium', 'low'];
+function cycleGraphicsMode() {
+  if (!renderer) return;
+  const next = GRAPHICS_MODES[(GRAPHICS_MODES.indexOf(graphics.mode) + 1) % GRAPHICS_MODES.length];
+  selectGraphicsMode(next, true);
+}
 for (const control of [graphicsMode, graphicsHud]) {
   control.addEventListener('change', () => {
-    graphics.select(control.value);
-    try { localStorage.setItem(GRAPHICS_KEY, graphics.mode); } catch {}
-    applyGraphics();
+    selectGraphicsMode(control.value);
     if (control === graphicsHud) control.blur();
   });
 }
@@ -2337,7 +2355,14 @@ function updateTraceUI() {
   traceToggle.checked = tracesEnabled;
   if (document.activeElement !== traceNameInput) traceNameInput.value = traceNickname;
   traceHudBtn.setAttribute('aria-pressed', String(tracesEnabled));
-  traceHudBtn.textContent = tracesEnabled ? '발자국 켜짐 · 足跡 ON' : '발자국 꺼짐 · 足跡 OFF';
+  const label = traceHudBtn.querySelector('.btnLabel') || traceHudBtn;
+  label.textContent = tracesEnabled ? '발자국 켜짐 · 足跡 ON' : '발자국 꺼짐 · 足跡 OFF';
+}
+function toggleTracesShortcut() {
+  setTracesEnabled(!tracesEnabled);
+  showHint(tracesEnabled
+    ? '발자국 기록 켜짐 · 自分の足跡 ON'
+    : '발자국 기록 꺼짐 · 自分の足跡 OFF');
 }
 // 저장 상태 안내는 기록이 켜져 있을 때만 보인다. 끈 사이에도 마지막 상태를 기억해 다시 켜면 보여 준다.
 let traceSharing = 'shared';
@@ -2421,6 +2446,12 @@ function stopBgm() {
   bgmOn = false; bgmTarget = 0;
   bgmBtn.setAttribute('aria-pressed', 'false');
 }
+function toggleBgmShortcut() {
+  if (!bgmAvailable) return;
+  if (bgmOn) stopBgm();
+  else startBgm();
+  showHint(bgmOn ? '배경 음악 켜짐 · BGM ON' : '배경 음악 꺼짐 · BGM OFF');
+}
 bgmBtn.addEventListener('click', () => (bgmOn ? stopBgm() : startBgm()));
 
 // 페이드 인·아웃과 뷰어 영상 감상 중 자동 덕킹(볼륨 낮춤)
@@ -2448,7 +2479,8 @@ function angleLerp(a, b, t) {
 
 function setAutoButtonUI() {
   autoBtn.setAttribute('aria-pressed', String(autoTour.active));
-  autoBtn.textContent = autoTour.active ? '⏸ 자동 · 自動' : '▶ 자동 · 自動';
+  const label = autoBtn.querySelector('.btnLabel') || autoBtn;
+  label.textContent = autoTour.active ? '⏸ 자동 · 自動' : '▶ 자동 · 自動';
 }
 
 function startAutoTour() {

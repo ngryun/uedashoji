@@ -47,9 +47,61 @@ const stairways = [PRIMARY_STAIR];
 const T = 0.4;                // 벽 두께
 const HALL_W = 12;            // 전시실 폭
 const DOOR_W = 4, DOOR_H = 3.2;
-const SPACING = 1.7;          // 작품 간격 (m)
-// 벽면에서 작품 하나가 차지하는 폭(간격 포함). 영상은 투사 화면이 넓다.
-const widthNeedOf = (it) => it.type === 'video' ? (it.w >= it.h ? 3.6 : 2.0) : SPACING;
+const PHOTO_MAX_DIM = 0.88;   // 사진 인화 영역 긴 변 (m) — 사진미술관 표준 스케일
+const PHOTO_MAT_PAD = 0.115;  // 매트 보드 사방 여백 (m)
+const PHOTO_BORDER = 0.035;   // 액자 프레임 테두리 두께 (m)
+const PHOTO_GAP = 0.50;       // 액자 외곽 사이 기본 벽 여백 (m)
+// 벽면에서 작품 하나가 차지하는 폭(액자 외곽 + 기본 여백). 세로 사진은 폭이 좁아 그에 맞춘 간격을 쓴다.
+function photoOuterWidth(aspect) {
+  const pw = aspect >= 1 ? PHOTO_MAX_DIM : PHOTO_MAX_DIM * aspect;
+  return pw + (PHOTO_MAT_PAD + PHOTO_BORDER) * 2;
+}
+function widthNeedOf(it) {
+  const aspect = it.w > 0 && it.h > 0 ? it.w / it.h : 4 / 3;
+  if (it.type === 'video') return aspect >= 1 ? 3.5 : 2.05;
+  return photoOuterWidth(aspect) + PHOTO_GAP;
+}
+// 관람 순서를 유지한 채 K개 벽면에 연속 구간으로 나누어, 가장 빽빽한 벽의 밀도(필요 폭 / 벽 길이)를 최소화한다.
+// 앞 벽의 자투리 여백이 마지막 동쪽 벽으로 한꺼번에 밀려 과압축되는 현상을 막는다.
+function partitionItemsByWall(items, lineLengths) {
+  const n = items.length, k = lineLengths.length;
+  if (!k) return [];
+  if (k === 1 || !n) return [items.slice(), ...Array.from({ length: Math.max(0, k - 1) }, () => [])];
+  const prefix = new Float64Array(n + 1);
+  for (let i = 0; i < n; i++) prefix[i + 1] = prefix[i] + widthNeedOf(items[i]);
+  const totalLen = lineLengths.reduce((s, l) => s + Math.max(0, l), 0);
+  const avg = totalLen > 0 ? prefix[n] / totalLen : 0;
+  const maxCost = Array.from({ length: k + 1 }, () => new Float64Array(n + 1).fill(Infinity));
+  const varCost = Array.from({ length: k + 1 }, () => new Float64Array(n + 1).fill(Infinity));
+  const splitAt = Array.from({ length: k + 1 }, () => new Int32Array(n + 1));
+  maxCost[0][0] = 0; varCost[0][0] = 0;
+  for (let step = 1; step <= k; step++) {
+    const len = lineLengths[step - 1];
+    for (let j = 0; j <= n; j++) {
+      for (let i = 0; i <= j; i++) {
+        if (!Number.isFinite(maxCost[step - 1][i])) continue;
+        const need = prefix[j] - prefix[i];
+        const ratio = len > 0 ? need / len : (need > 0 ? 1e9 : 0);
+        const candMax = Math.max(maxCost[step - 1][i], ratio);
+        const candVar = varCost[step - 1][i] + (ratio - avg) * (ratio - avg);
+        if (candMax < maxCost[step][j] - 1e-7
+            || (Math.abs(candMax - maxCost[step][j]) <= 1e-7 && candVar < varCost[step][j])) {
+          maxCost[step][j] = candMax;
+          varCost[step][j] = candVar;
+          splitAt[step][j] = i;
+        }
+      }
+    }
+  }
+  const result = new Array(k);
+  let cur = n;
+  for (let step = k; step >= 1; step--) {
+    const prev = splitAt[step][cur];
+    result[step - 1] = items.slice(prev, cur);
+    cur = prev;
+  }
+  return result;
+}
 const MAX_TEX = IS_TOUCH ? 512 : 768;   // 일반 감상용 텍스처 크기 상한
 // 불투명 물체는 거리순이 아니라 재질이 만들어진 순서대로 그려진다. 그대로 두면 나중에 덮일 면까지 비싼 셰이더로
 // 칠하게 되므로, 넓은 면에는 그리는 순서를 정해 가려진 픽셀이 깊이 검사에서 걸러지게 한다.
@@ -482,14 +534,15 @@ function mergeStaticMeshes(parent) {
 }
 
 /* ═══════════════════ 작품(액자) ═══════════════════ */
-// 공용 플레이스홀더 텍스처
+// 공용 플레이스홀더 텍스처 (가로·세로 액자 모두 대칭 여백을 유지하는 정사각 비율)
 const placeholderTex = (() => {
-  const c = document.createElement('canvas'); c.width = 128; c.height = 96;
+  const c = document.createElement('canvas'); c.width = 128; c.height = 128;
   const g = c.getContext('2d');
-  g.fillStyle = '#f4f2ee'; g.fillRect(0, 0, 128, 96);
-  g.fillStyle = '#dedbd5'; g.fillRect(12, 9, 104, 70);
+  g.fillStyle = '#f4f2ee'; g.fillRect(0, 0, 128, 128);
+  g.fillStyle = '#dedbd5'; g.fillRect(14, 14, 100, 100);
   g.fillStyle = '#b5b2ac'; g.font = '10px sans-serif'; g.textAlign = 'center';
-  g.fillText('· · ·', 64, 48);
+  g.textBaseline = 'middle';
+  g.fillText('· · ·', 64, 64);
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
   return t;
 })();
@@ -581,10 +634,13 @@ function fitArtworkToAspect(art, aspect) {
   let pw, ph;
   if (aspect >= 1) { pw = art.maxDim; ph = art.maxDim / aspect; }
   else { ph = art.maxDim; pw = art.maxDim * aspect; }
-  // 영상: 실제 화면비가 슬롯보다 넓으면 옆 작품과 겹치지 않게 축소한다.
+  // 실제 화면비가 슬롯보다 넓으면 옆 작품과 겹치지 않게 축소한다.
   if (art.isVideo && art.slotW) {
     const limit = Math.max(1.1, art.slotW - 0.35);
     if (pw > limit) { ph *= limit / pw; pw = limit; }
+  } else if (!art.isVideo && art.slotW) {
+    const maxPhotoW = Math.max(0.45, art.slotW - (art.matPad + art.border) * 2 - 0.18);
+    if (pw > maxPhotoW) { ph *= maxPhotoW / pw; pw = maxPhotoW; }
   }
 
   const w = pw + art.matPad * 2;
@@ -605,9 +661,9 @@ function createArtwork(item, roomIdx, idxInDay, dayLabel) {
   const isVideo = item.type === 'video';
   const aspect = item.w / item.h;
   // 사진 영역 크기 (최대변 기준)
-  const maxDim = isVideo ? 2.0 : 1.05;
-  const mat = isVideo ? 0 : 0.16;           // 사진만 매트(여백) 사용
-  const border = isVideo ? 0 : 0.045;       // 영상은 벽면 직접 투사
+  const maxDim = isVideo ? 2.0 : PHOTO_MAX_DIM;
+  const mat = isVideo ? 0 : PHOTO_MAT_PAD;  // 사진만 매트(여백) 사용
+  const border = isVideo ? 0 : PHOTO_BORDER; // 영상은 벽면 직접 투사
 
   const group = new THREE.Group();
   let projectionGlow = null;
@@ -1515,9 +1571,9 @@ function buildMuseum(manifest) {
   const dayShort = ['7/12', '7/13', '7/14', '7/15'];
   const daySegments = []; // 자동 관람: 날짜별 관람 지점 목록 (1–4)
 
-  // 방 길이: 작품별 필요 폭의 합이 벽면에 여유(6%) 있게 들어가도록 역산한다.
+  // 방 길이: 작품별 필요 폭의 합이 벽면에 여유(8%) 있게 들어가도록 역산한다.
   // 벽면 길이(pad 2.4, pPad 3.4 기준): 서쪽 L-4.8, 가벽 양면 각 L-7.6, 동쪽 L-4.8.
-  const SLACK = 1.06;
+  const SLACK = 1.08;
   const dayDefs = byDay.map((items, i) => {
     const count = items.length;
     const usePartition = count > 34;
@@ -1800,27 +1856,27 @@ function buildMuseum(manifest) {
         innerEast(cz, L);
       }
 
-      // 벽-바닥 접합부: 걸레받이 + AO
+      // 벽-바닥 접합부: 걸레받이 + AO (내측 전시벽 면 ±(W/2-0.02)에 밀착)
       baseboard(-W / 2 + 0.03, cz, L, false, yBase);
       baseboard(W / 2 - 0.03, cz, L, false, yBase);
-      aoWall(-W / 2 + 0.034, cz, L, Math.PI / 2, 0.6, yBase);
-      aoWall(W / 2 - 0.034, cz, L, -Math.PI / 2, 0.6, yBase);
+      aoWall(-W / 2 + 0.024, cz, L, Math.PI / 2, 0.6, yBase);
+      aoWall(W / 2 - 0.024, cz, L, -Math.PI / 2, 0.6, yBase);
       aoFloor(-W / 2 + 0.26, cz, L, -Math.PI / 2, 0.5, yBase);
       aoFloor(W / 2 - 0.26, cz, L, Math.PI / 2, 0.5, yBase);
 
-      /* 슬롯 라인 구성 */
+      /* 슬롯 라인 구성 — 액자 뒷면(로컬 z=0.0005)이 전시벽·가벽 면에 0.5mm로 밀착되게 둔다 */
       const pad = 2.4;
       const lineList = [];
-      // 서쪽 벽: 남→북
+      // 서쪽 벽(내측 전시벽 x = -W/2 + 0.02): 남→북
       lineList.push({
         len: L - pad * 2,
-        slot: (t) => ({ x: -W / 2 + 0.03, y: yBase + 1.6, z: zFrom - pad - t, rotY: Math.PI / 2 })
+        slot: (t) => ({ x: -W / 2 + 0.02, y: yBase + 1.6, z: zFrom - pad - t, rotY: Math.PI / 2 })
       });
       if (def.usePartition) {
         const pPad = 3.4;
         const pLen = L - pPad * 2;
         const pCz = cz;
-        // 가벽 (중앙, 높이 3.4)
+        // 가벽 (중앙, 두께 0.34 → 양면 x = ±0.17, 높이 3.4)
         const part = new THREE.Mesh(new THREE.BoxGeometry(0.34, 3.4, pLen), whiteWallMat);
         part.position.set(0, yBase + 1.7, pCz);
         scene.add(part);
@@ -1828,24 +1884,24 @@ function buildMuseum(manifest) {
         // 가벽 상단 어두운 캡
         const cap = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.06, pLen + 0.08), darkMat);
         cap.position.set(0, yBase + 3.42, pCz); scene.add(cap);
-        // 가벽 접합부 AO + 걸레받이
-        baseboard(-0.2, pCz, pLen, false, yBase);
-        baseboard(0.2, pCz, pLen, false, yBase);
-        aoWall(-0.185, pCz, pLen, -Math.PI / 2, 0.6, yBase);
-        aoWall(0.185, pCz, pLen, Math.PI / 2, 0.6, yBase);
-        aoFloor(-0.43, pCz, pLen, Math.PI / 2, 0.5, yBase);
-        aoFloor(0.43, pCz, pLen, -Math.PI / 2, 0.5, yBase);
+        // 가벽 접합부 AO + 걸레받이 (가벽 면 ±0.17에 밀착)
+        baseboard(-0.18, pCz, pLen, false, yBase);
+        baseboard(0.18, pCz, pLen, false, yBase);
+        aoWall(-0.174, pCz, pLen, -Math.PI / 2, 0.6, yBase);
+        aoWall(0.174, pCz, pLen, Math.PI / 2, 0.6, yBase);
+        aoFloor(-0.42, pCz, pLen, Math.PI / 2, 0.5, yBase);
+        aoFloor(0.42, pCz, pLen, -Math.PI / 2, 0.5, yBase);
         // 가벽 서쪽 면: 북→남 / 동쪽 면: 남→북 (관람 동선 순)
         lineList.push({ len: pLen - 0.8,
-          slot: (t) => ({ x: -0.19, y: yBase + 1.6, z: (pCz - pLen / 2 + 0.4) + t, rotY: -Math.PI / 2 }) });
+          slot: (t) => ({ x: -0.17, y: yBase + 1.6, z: (pCz - pLen / 2 + 0.4) + t, rotY: -Math.PI / 2 }) });
         lineList.push({ len: pLen - 0.8,
-          slot: (t) => ({ x: 0.19, y: yBase + 1.6, z: (pCz + pLen / 2 - 0.4) - t, rotY: Math.PI / 2 }) });
+          slot: (t) => ({ x: 0.17, y: yBase + 1.6, z: (pCz + pLen / 2 - 0.4) - t, rotY: Math.PI / 2 }) });
       } else {
         // 가벽 없는 방: 로비와 같은 오크 슬랫 중앙 벤치
         addOakBench(scene, { x: 0, y: yBase, z: cz, width: 0.68, length: 2.8, planks: 3, shadowMat: furnitureShadow });
         addCollider(0, cz, 0.68, 2.8, def.floor);
       }
-      // 동쪽 벽: 계단실과 겹치는 구간은 비워 둔다.
+      // 동쪽 벽(내측 전시벽 x = W/2 - 0.02): 계단실과 겹치는 구간은 비워 둔다.
       // Day 2는 북쪽 끝이 영상 투사 벽이 되므로 계단 바로 앞까지 최대한 길게 쓴다.
       // Day 3(2층)은 계단 개구부 남쪽까지만 사진을 건다.
       const stair2 = stairways[1];
@@ -1858,7 +1914,7 @@ function buildMuseum(manifest) {
       if (def.day === 3) eastLen = (zFrom - pad) - (stair2.zBottom + 1.2);
       lineList.push({
         len: eastLen,
-        slot: (t) => ({ x: W / 2 - 0.03, y: yBase + 1.6, z: eastStart + t, rotY: -Math.PI / 2 })
+        slot: (t) => ({ x: W / 2 - 0.02, y: yBase + 1.6, z: eastStart + t, rotY: -Math.PI / 2 })
       });
 
       // 2층 전시실은 계단 랜딩(북쪽)에서 진입하므로 관람 동선을 남북 반전한다.
@@ -1869,34 +1925,34 @@ function buildMuseum(manifest) {
         }
       }
 
-      /* 작품 분배 — 영상은 투사 폭이 넓어 사진보다 넓은 간격이 필요하다 */
+      /* 작품 분배 — 관람 순서를 유지한 채 벽면별 밀도 편차(마지막 동쪽 벽 과압축)를 최소화한다 */
       const items = def.items;
       const photoCount = items.filter(item => item.type !== 'video').length;
       const frameSet = photoCount ? createFrameSet(photoCount) : null;
       if (frameSet) roomGroup.add(frameSet.frames, frameSet.shadows);
-      const totalLen = lineList.reduce((s, l) => s + l.len, 0);
-      const totalNeed = items.reduce((s, it) => s + widthNeedOf(it), 0);
-      const scale = totalLen / totalNeed;
+      const lineItems = partitionItemsByWall(items, lineList.map(l => l.len));
+      const roomScale = Math.min(1.22, ...lineList.map((line, li) => {
+        const segNeed = lineItems[li].reduce((s, it) => s + widthNeedOf(it), 0);
+        return segNeed > 0 ? line.len / segNeed : Infinity;
+      }));
+      const scale = Number.isFinite(roomScale) && roomScale > 0 ? roomScale : 1;
       let assigned = 0;
       const lineStops = lineList.map(() => []); // 자동 관람: 라인별 감상 지점
       lineList.forEach((line, li) => {
-        const isLast = li === lineList.length - 1;
+        const segItems = lineItems[li];
         const placed = [];
         let cum = 0;
-        while (assigned + placed.length < items.length) {
-          const item = items[assigned + placed.length];
+        for (const item of segItems) {
           const w = widthNeedOf(item) * scale;
-          if (!isLast && cum + w > line.len + 0.01) break;
           placed.push({ item, center: cum + w / 2 });
           cum += w;
         }
-        // 마지막 라인이 넘치면 압축하고, 남으면 가운데 정렬한다.
-        const squeeze = cum > line.len ? line.len / cum : 1;
+        const squeeze = cum > line.len + 1e-6 ? line.len / cum : 1;
         const offset = Math.max(0, (line.len - cum) / 2);
         placed.forEach(({ item, center }, k) => {
           const art = createArtwork(item, rooms.length, assigned + k + 1, dayShort[def.day - 1]);
           art.floor = def.floor;
-          // 실제 영상 화면비가 manifest와 달라도 옆 작품을 침범하지 않도록 슬롯 폭을 기억한다.
+          // 실제 화면비가 manifest와 달라도 옆 작품을 침범하지 않도록 슬롯 폭을 기억한다.
           art.slotW = widthNeedOf(item) * scale * squeeze;
           fitArtworkToAspect(art, art.aspect);
           const slot = line.slot(squeeze < 1 ? center * squeeze : offset + center);
@@ -1908,7 +1964,7 @@ function buildMuseum(manifest) {
             syncFrame(art);
           }
           // 감상 지점: 벽면 법선 방향으로 물러난 위치 (영상은 화면이 커서 더 멀리)
-          const viewDist = art.isVideo ? 3.2 : 2.2;
+          const viewDist = art.isVideo ? 3.2 : 2.05;
           lineStops[li].push({
             x: slot.x + Math.sin(slot.rotY) * viewDist,
             z: slot.z + Math.cos(slot.rotY) * viewDist,

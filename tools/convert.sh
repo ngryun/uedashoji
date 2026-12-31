@@ -128,20 +128,75 @@ cleanup() {
 }
 trap cleanup EXIT
 printf '%s\n' "${json_items[@]}" > "$items_tmp"
-python3 - "$items_tmp" "$manifest_tmp" <<'PY'
+python3 - "$ROOT" "$items_tmp" "$manifest_tmp" <<'PY'
 import json
+import os
 import sys
 
-items_path, manifest_path = sys.argv[1:]
+root_dir, items_path, manifest_path = sys.argv[1:]
+
+
+def jpeg_display_dims(path):
+    """JPEG SOF 크기와 EXIF Orientation(5~8은 90°/270° 회전)을 읽어 실제 표시 크기를 반환한다."""
+    with open(path, "rb") as fp:
+        data = fp.read()
+    if len(data) < 4 or data[:2] != b"\xff\xd8":
+        return None
+    i = 2
+    sof_w = sof_h = None
+    orient = 1
+    while i < len(data) - 1:
+        if data[i] != 0xFF:
+            i += 1
+            continue
+        marker = data[i + 1]
+        while marker == 0xFF and i + 2 < len(data):
+            i += 1
+            marker = data[i + 1]
+        i += 2
+        if marker in (0xD8, 0xD9) or (0xD0 <= marker <= 0xD7) or marker == 0x01:
+            continue
+        if marker == 0xDA:
+            break
+        length = int.from_bytes(data[i : i + 2], "big")
+        seg = data[i + 2 : i + length]
+        if marker in (0xC0, 0xC1, 0xC2):
+            sof_h = int.from_bytes(seg[1:3], "big")
+            sof_w = int.from_bytes(seg[3:5], "big")
+        elif marker == 0xE1 and seg.startswith(b"Exif\x00\x00"):
+            tiff = seg[6:]
+            endian = "little" if tiff[:2] == b"II" else "big"
+            ifd_off = int.from_bytes(tiff[4:8], endian)
+            if ifd_off + 2 <= len(tiff):
+                count = int.from_bytes(tiff[ifd_off : ifd_off + 2], endian)
+                for k in range(count):
+                    ent = tiff[ifd_off + 2 + k * 12 : ifd_off + 2 + (k + 1) * 12]
+                    if len(ent) < 12:
+                        break
+                    if int.from_bytes(ent[0:2], endian) == 0x0112:
+                        orient = int.from_bytes(ent[8:10], endian)
+                        break
+        i += length
+    if not sof_w or not sof_h:
+        return None
+    return (sof_h, sof_w) if orient in (5, 6, 7, 8) else (sof_w, sof_h)
+
+
 with open(items_path, encoding="utf-8") as source:
     items = []
     for line_number, line in enumerate(source, 1):
         if not line.strip():
             continue
         try:
-            items.append(json.loads(line))
+            item = json.loads(line)
         except json.JSONDecodeError as error:
             raise ValueError(f"invalid manifest item {line_number}: {line.rstrip()!r}") from error
+        if item.get("type") == "photo":
+            rel_path = item["file"].split("?", 1)[0]
+            dims = jpeg_display_dims(os.path.join(root_dir, rel_path))
+            if dims:
+                item["w"], item["h"] = dims
+        items.append(item)
 manifest = {
     "days": ["Day 1 · 7/12 (일)", "Day 2 · 7/13 (월)", "Day 3 · 7/14 (화)", "Day 4 · 7/15 (수)"],
     "items": items,

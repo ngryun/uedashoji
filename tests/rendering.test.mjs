@@ -223,3 +223,79 @@ test('a sustained close view upgrades only one photo and restores its thumbnail 
   assert.equal(loader.active(), 0);
   assert.equal(art.plane.material.map, thumb);
 });
+
+function jpegDisplayDims(buffer) {
+  if (buffer.length < 4 || buffer[0] !== 0xff || buffer[1] !== 0xd8) return null;
+  let i = 2, sofW = 0, sofH = 0, orient = 1;
+  while (i < buffer.length - 1) {
+    if (buffer[i] !== 0xff) { i++; continue; }
+    let marker = buffer[i + 1];
+    while (marker === 0xff && i + 2 < buffer.length) { i++; marker = buffer[i + 1]; }
+    i += 2;
+    if (marker === 0xd8 || marker === 0xd9 || (marker >= 0xd0 && marker <= 0xd7) || marker === 0x01) continue;
+    if (marker === 0xda) break;
+    const len = buffer.readUInt16BE(i);
+    if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+      sofH = buffer.readUInt16BE(i + 3);
+      sofW = buffer.readUInt16BE(i + 5);
+    } else if (marker === 0xe1 && buffer.toString('ascii', i + 2, i + 8) === 'Exif\0\0') {
+      const tiff = i + 8;
+      const le = buffer.toString('ascii', tiff, tiff + 2) === 'II';
+      const u16 = off => le ? buffer.readUInt16LE(off) : buffer.readUInt16BE(off);
+      const u32 = off => le ? buffer.readUInt32LE(off) : buffer.readUInt32BE(off);
+      const ifd = tiff + u32(tiff + 4);
+      if (ifd + 2 <= i + len) {
+        const count = u16(ifd);
+        for (let k = 0; k < count; k++) {
+          const ent = ifd + 2 + k * 12;
+          if (ent + 12 > i + len) break;
+          if (u16(ent) === 0x0112) { orient = u16(ent + 8); break; }
+        }
+      }
+    }
+    i += len;
+  }
+  return orient >= 5 && orient <= 8 ? [sofH, sofW] : [sofW, sofH];
+}
+
+test('manifest photo dimensions honor EXIF orientation so portrait frames never pop from landscape', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../manifest.json', import.meta.url), 'utf8'));
+  let photos = 0, portraits = 0;
+  for (const item of manifest.items) {
+    if (item.type !== 'photo') continue;
+    photos++;
+    if (item.w < item.h) portraits++;
+    const rel = item.file.split('?')[0];
+    const [w, h] = jpegDisplayDims(readFileSync(new URL(`../${rel}`, import.meta.url)));
+    assert.deepEqual([item.w, item.h], [w, h], `${rel} manifest (${item.w}x${item.h}) != EXIF display (${w}x${h})`);
+  }
+  assert.ok(photos > 200 && portraits >= 50, `expected EXIF portrait photos to be recorded, got ${portraits}/${photos}`);
+});
+
+test('museum-proportioned frames balance across walls without last-wall crushing and sit flush on walls', () => {
+  const sizing = vm.runInNewContext(`${between('const PHOTO_MAX_DIM', 'const MAX_TEX')}
+    ({ PHOTO_MAX_DIM, PHOTO_MAT_PAD, PHOTO_BORDER, PHOTO_GAP, photoOuterWidth, widthNeedOf, partitionItemsByWall })`);
+  // 4:3 가로 액자 외곽은 ~1.18m, 세로 사진은 가로보다 좁은 슬롯 폭을 배정받는다.
+  const landOuter = sizing.photoOuterWidth(4 / 3);
+  const portOuter = sizing.photoOuterWidth(3 / 4);
+  assert.ok(landOuter > 1.1 && landOuter < 1.25, `unexpected landscape outer width: ${landOuter}`);
+  assert.ok(portOuter < landOuter);
+  assert.ok(sizing.widthNeedOf({ type: 'photo', w: 1200, h: 1600 }) < sizing.widthNeedOf({ type: 'photo', w: 1600, h: 1200 }));
+
+  // Day 2처럼 마지막 동쪽 벽이 짧은 방에서도 순서 유지 + 모든 벽 압축 없음(scale >= 1)을 만족한다.
+  const manifest = JSON.parse(readFileSync(new URL('../manifest.json', import.meta.url), 'utf8'));
+  const day2 = manifest.items.filter(it => it.day === 2);
+  const lens = [63.2, 60.4, 60.4, 13.4];
+  const groups = sizing.partitionItemsByWall(day2, lens);
+  assert.deepEqual([...groups.flat()], day2, 'chronological order must be preserved across walls');
+  for (let i = 0; i < lens.length; i++) {
+    const need = groups[i].reduce((s, it) => s + sizing.widthNeedOf(it), 0);
+    assert.ok(need <= lens[i], `wall ${i} overflowed: need ${need} > len ${lens[i]}`);
+  }
+
+  // 외벽(±(W/2 - 0.02))과 가벽(±0.17) 모두 슬롯 기준점이 벽면 위에 놓여 액자 뒷면이 0.5mm로 밀착된다.
+  assert.ok(main.includes('x: -W / 2 + 0.02, y: yBase + 1.6'));
+  assert.ok(main.includes('x: W / 2 - 0.02, y: yBase + 1.6'));
+  assert.ok(main.includes('x: -0.17, y: yBase + 1.6'));
+  assert.ok(main.includes('x: 0.17, y: yBase + 1.6'));
+});

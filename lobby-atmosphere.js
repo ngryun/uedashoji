@@ -325,6 +325,7 @@ export function createLobbyFinish({ sun, stair, mobile, graphicsLevel }) {
   shadow.renderOrder = 2; group.add(shadow);
   return {
     group,
+    sunlightMesh: light,
     // 로비 콘크리트 벽은 재질 하나를 함께 쓰고, 벽 크기에 맞춘 무늬 반복 횟수만 따로 돌려준다.
     // main.js가 그 횟수를 메시의 UV에 곱해 넣어 같은 재질의 벽을 한 번에 그린다.
     concreteMaterial(width, height) {
@@ -360,6 +361,7 @@ export function createUpperLobbyFinish({ sun, stair, elevation, mobile }) {
   });
   return {
     group,
+    sunlightMesh: light,
     concreteMaterial(width, height) {
       return { material: concreteWall, repeat: [width / 3.6, height / 3.6] };
     },

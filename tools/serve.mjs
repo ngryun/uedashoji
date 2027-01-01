@@ -62,6 +62,7 @@ http.createServer((req, res) => {
     || pathname === '/gallery-lighting.js'
     || pathname === '/graphics-quality.js'
     || pathname === '/daisen-landscape.js'
+    || pathname === '/daisen-weather.js'
     || pathname === '/cinema-playback.js'
     || pathname === '/quiz-data.js' || pathname === '/manifest.json'
     || pathname.startsWith('/lib/')

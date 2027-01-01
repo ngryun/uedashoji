@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { terrainHeight, DAISEN_VIEW, createBowlerHatDecal, createGrassTuftGeometry } from '../daisen-landscape.js';
+import * as THREE from '../lib/three.module.js';
+import { terrainHeight, DAISEN_VIEW, createBowlerHatDecal, createGrassTuftGeometry, createDaisenLandscape } from '../daisen-landscape.js';
 
 test('bank joins the pond edge gently without tall terrain obscuring the mountain', () => {
   assert.ok(terrainHeight(27, 5) <= 0.04);
@@ -82,4 +83,49 @@ test('curved multi-blade grass tuft keeps roots at ground level and normals poin
   }
   assert.equal(roots, 14);
   assert.equal(tips, 7);
+});
+
+test('landscape weather sync toggles rain and snow particles and compiles seasonal shaders', () => {
+  const prevDoc = globalThis.document, prevWin = globalThis.window;
+  globalThis.document = {
+    hidden: false,
+    createElementNS: () => ({ addEventListener() {}, removeEventListener() {} }),
+    createElement: () => ({
+      width: 0, height: 0,
+      getContext: () => ({
+        fillRect() {}, beginPath() {}, arc() {}, fill() {}, moveTo() {}, lineTo() {}, stroke() {},
+        createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+        putImageData() {},
+      }),
+    }),
+  };
+  globalThis.window = { matchMedia: () => ({ matches: false }) };
+  try {
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera();
+    const level = { value: 2 };
+    const landscape = createDaisenLandscape({ scene, camera, zEnd: -97, mobile: false, graphicsLevel: level });
+    landscape.update(0.016, true);
+    assert.equal(landscape.precipitation.visible, false, 'clear weather draws zero precipitation particles');
+
+    landscape.setWeather({ snowLine: 0.9, frostMix: 0.8, snowIntensity: 0.75, rainIntensity: 0, windFactor: 1.3, daylight: 0.85 });
+    landscape.update(0.016, true);
+    assert.equal(landscape.precipitation.visible, true);
+
+    level.value = 0;
+    landscape.update(0.016, true);
+    assert.equal(landscape.precipitation.visible, false, 'low graphics disables precipitation particles');
+
+    const bank = landscape.group.children.find(m => m.name === 'daisen-low-bank');
+    const grass = landscape.group.children.find(m => m.name === 'daisen-wind-grass');
+    const s1 = { ...THREE.ShaderLib.standard, uniforms: {} };
+    bank.material.onBeforeCompile(s1);
+    assert.ok(s1.fragmentShader.includes('uAutumnMix') && s1.fragmentShader.includes('uFrostMix'));
+    const s2 = { ...THREE.ShaderLib.standard, uniforms: {} };
+    grass.material.onBeforeCompile(s2);
+    assert.ok(s2.fragmentShader.includes('autumnReed') && s2.fragmentShader.includes('winterReed'));
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+  }
 });

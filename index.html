@@ -80,7 +80,8 @@
   }
   #enterBtn:disabled, #galleryBtn:disabled, #autoEnterBtn:disabled, #guestbookBtn:disabled { opacity: .4; cursor: wait; transform: none; }
   #loadNote { font-size: 11px; color: #b4afa4; margin-top: 10px; letter-spacing: .1em; }
-  #graphicsSetting { display: flex; align-items: center; gap: 10px; margin-top: 6px;
+  #startSettings { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 18px; margin-top: 6px; }
+  #graphicsSetting, #weatherSetting { display: flex; align-items: center; gap: 8px;
     font-size: 12.5px; color: #d8d3ca; }
   .graphicsSelect { background: rgba(18,20,25,.58); color: #f0eee9; color-scheme: dark;
     border: 1px solid rgba(255,255,255,.2); border-radius: 8px; padding: 7px 10px;
@@ -133,17 +134,18 @@
     display: none; gap: 8px; align-items: center;
   }
   body.playing #hudRight { display: flex; }
-  #graphicsWrap, #floorNav {
+  #graphicsWrap, #weatherWrap, #floorNav {
     border: 1px solid rgba(255,255,255,.15);
     border-radius: 999px; background: rgba(16,18,22,.50);
     backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
   }
-  #graphicsWrap { display: inline-flex; align-items: center; gap: 4px; padding-right: 9px; }
+  #graphicsWrap, #weatherWrap { display: inline-flex; align-items: center; gap: 4px; padding-right: 9px; }
   #floorNav { display: flex; gap: 4px; padding: 4px; }
-  #graphicsHud {
+  #graphicsHud, #weatherHud {
     font-size: 11.5px; padding: 8px 6px 8px 11px; color: rgba(244,240,232,.86);
     background: transparent; border: 0; border-radius: 999px;
   }
+  #weatherHud { max-width: 215px; text-overflow: ellipsis; }
   #hudLeft {
     position: fixed; top: calc(14px + env(safe-area-inset-top)); left: 16px; z-index: 12;
     display: none; gap: 7px;
@@ -457,8 +459,8 @@
   @media (max-width: 520px) {
     .hudKey { display: none; }
     #hudRight { left: 16px; justify-content: space-between; gap: 3px; }
-    #graphicsWrap { padding-right: 0; min-width: 0; }
-    #graphicsHud { font-size: 11px; padding: 8px 4px; min-width: 0; }
+    #graphicsWrap, #weatherWrap { padding-right: 0; min-width: 0; }
+    #graphicsHud, #weatherHud { font-size: 11px; padding: 8px 4px; min-width: 0; max-width: 118px; }
     #floorNav { gap: 2px; padding: 3px; }
     #floorNav button { padding: 6px 7px; font-size: 10px; }
     #roomLabel { top: calc(100px + env(safe-area-inset-top)); max-width: calc(100vw - 32px); }
@@ -473,7 +475,7 @@
   }
   @media (max-width: 365px) {
     #floorNav button { min-width: 0; padding-inline: 4px; font-size: 9px; white-space: nowrap; }
-    #graphicsHud { font-size: 10px; }
+    #graphicsHud, #weatherHud { font-size: 10px; max-width: 96px; }
   }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
@@ -492,7 +494,7 @@
   <div class="help" id="helpDesktop">
     <b>W A S D</b> · 이동 · 移動 &nbsp;&nbsp; <b>마우스</b> · 시점 · 視点 &nbsp;&nbsp; <b>SHIFT</b> · 달리기 · 走る &nbsp;&nbsp; <b>SPACE</b> · 점프 · ジャンプ<br>
     <b>클릭</b> · 사진 감상 · 写真鑑賞 &nbsp;&nbsp; <b>1 / 2</b> · 층 이동 · 階移動 &nbsp;&nbsp; <b>T</b> · 자동 관람 · 自動観覧 &nbsp;&nbsp; <b>ESC</b> · 마우스 해제 · マウス解除<br>
-    <b>G</b> · 방명록 · 芳名録 &nbsp;&nbsp; <b>F</b> · 발자국 · 足跡 &nbsp;&nbsp; <b>M</b> · BGM &nbsp;&nbsp; <b>Q</b> · 3D 화질 · 画質
+    <b>G</b> · 방명록 · 芳名録 &nbsp;&nbsp; <b>F</b> · 발자국 · 足跡 &nbsp;&nbsp; <b>M</b> · BGM &nbsp;&nbsp; <b>Q</b> · 3D 화질 · 画質 &nbsp;&nbsp; <b>O</b> · 창밖 날씨 · 天気
   </div>
   <div class="help" id="helpTouch" style="display:none">
     <b>왼쪽 조이스틱</b> · 이동 · 移動 &nbsp;&nbsp; <b>오른쪽 드래그</b> · 시점 · 視点<br>
@@ -504,14 +506,27 @@
     <button id="galleryBtn" type="button" disabled>2D 사진 목록 · 写真リスト</button>
     <button id="guestbookBtn" type="button">방명록 · ゲストブック</button>
   </div>
-  <label id="graphicsSetting" hidden>3D 그래픽 · <span lang="ja">画質</span>
-    <select id="graphicsMode" class="graphicsSelect">
-      <option value="auto">자동 · 自動</option>
-      <option value="high">높음 · 高</option>
-      <option value="medium">보통 · 中</option>
-      <option value="low">낮음 · 低</option>
-    </select>
-  </label>
+  <div id="startSettings">
+    <label id="graphicsSetting" hidden>3D 그래픽 · <span lang="ja">画質</span>
+      <select id="graphicsMode" class="graphicsSelect">
+        <option value="auto">자동 · 自動</option>
+        <option value="high">높음 · 高</option>
+        <option value="medium">보통 · 中</option>
+        <option value="low">낮음 · 低</option>
+      </select>
+    </label>
+    <label id="weatherSetting" hidden>창밖 풍경 · <span lang="ja">窓外の季節・天気</span>
+      <select id="weatherMode" class="graphicsSelect">
+        <option value="live">실시간 현지 · 大山リアルタイム</option>
+        <option value="exchange">2026.7 답사일 · 交流当時</option>
+        <option value="spring">봄 신록 · 春</option>
+        <option value="autumn">가을 단풍 · 秋</option>
+        <option value="sunset">석양 노을 · 夕焼け</option>
+        <option value="winter">겨울 설산 · 冬・雪</option>
+        <option value="rain">비 오는 수반 · 雨</option>
+      </select>
+    </label>
+  </div>
   <div id="traceSettings">
     <label><input id="traceToggle" type="checkbox" checked aria-describedby="traceNotice">내 발자국 남기기 · <span lang="ja">自分の足跡を残す</span></label>
     <label class="traceName">별명 · <span lang="ja">ニックネーム</span>
@@ -527,6 +542,7 @@
 <div id="roomLabel" aria-live="polite"></div>
 <div id="hint" aria-live="polite"></div>
 <div id="hudRight">
+  <span id="weatherWrap"><select id="weatherHud" class="graphicsSelect" aria-label="창밖 풍경·날씨 · 窓外の季節・天気 (O)"></select><kbd class="hudKey" aria-hidden="true">O</kbd></span>
   <span id="graphicsWrap"><select id="graphicsHud" class="graphicsSelect" aria-label="3D 그래픽 · 画質 (Q)"></select><kbd class="hudKey" aria-hidden="true">Q</kbd></span>
   <nav id="floorNav" aria-label="전시층 이동 · フロア移動">
     <button type="button" data-floor="0" aria-pressed="true"><span class="btnLabel">1F · DAY 1–2</span><kbd class="hudKey" aria-hidden="true">1</kbd></button>

@@ -10,11 +10,13 @@ import { createLobbyFinish, createUpperLobbyFinish, lobbyCeiling, addOakBench } 
 import { createGraphicsQuality } from './graphics-quality.js';
 import { createGalleryLighting, finishSurface, cinemaWallMaterial, cinemaCeilingMaterial } from './gallery-lighting.js';
 import { createDaisenLandscape, createBowlerHatDecal } from './daisen-landscape.js';
+import { createDaisenWeatherController } from './daisen-weather.js';
 import { createCinemaPlayback, createCinemaScreen, prepareCinemaVideo, cinemaVideoSource } from './cinema-playback.js';
 
 let guestbookScreen = null;
 let visitorTraces = null;
 let lobbyAtmosphere = null;
+const lobbySunlightMeshes = [];
 let daisenLandscape = null;
 let screenWatchStarted = false;
 function startScreenWatch() {
@@ -188,7 +190,8 @@ scene.fog = new THREE.Fog(0xdfe3e8, 70, 220);
 const camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.18, 400);
 camera.rotation.order = 'YXZ';
 
-scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8a80, 0.75));
+const hemiLight = new THREE.HemisphereLight(0xffffff, 0x8a8a80, 0.75);
+scene.add(hemiLight);
 const sun = new THREE.DirectionalLight(0xfff4e0, 0.7);
 sun.position.set(40, 60, 30);
 sun.color.setHex(0xfff9f0);
@@ -1721,6 +1724,7 @@ function buildMuseum(manifest) {
         ? createUpperLobbyFinish({ sun: sun.position, stair: PRIMARY_STAIR, elevation: yBase, mobile: IS_TOUCH })
         : createLobbyFinish({ sun: sun.position, stair: PRIMARY_STAIR, mobile: IS_TOUCH, graphicsLevel });
       const lobbyConcrete = (width, height) => finish.concreteMaterial(width, height);
+      if (finish.sunlightMesh) lobbySunlightMeshes.push(finish.sunlightMesh);
       if (def.upper) {
         upperLobbyFinish = finish;
         scene.add(finish.group);
@@ -2133,6 +2137,7 @@ document.addEventListener('keydown', (e) => {
     else if (e.code === 'KeyF') toggleTracesShortcut();
     else if (e.code === 'KeyM') toggleBgmShortcut();
     else if (e.code === 'KeyQ') cycleGraphicsMode();
+    else if (e.code === 'KeyO' && typeof cycleWeatherMode === 'function') cycleWeatherMode();
   }
 });
 document.addEventListener('keyup', (e) => { keys[e.code] = false; });
@@ -2405,6 +2410,67 @@ for (const control of [graphicsMode, graphicsHud]) {
 }
 applyGraphics();
 document.addEventListener('visibilitychange', () => graphics.pause());
+
+/* ── 창밖 계절·날씨 연동 (다이센 현지 실시간 + 프리셋) ── */
+const weatherModeEl = document.getElementById('weatherMode');
+const weatherHudEl = document.getElementById('weatherHud');
+for (const option of weatherModeEl.options) {
+  weatherHudEl.add(new Option('창밖 ' + option.textContent, option.value));
+}
+document.getElementById('weatherSetting').hidden = !renderer;
+let weatherStorage = null;
+try { weatherStorage = localStorage; } catch {}
+const weather = createDaisenWeatherController({
+  urlMode: new URLSearchParams(location.search).get('weather'),
+  storage: weatherStorage,
+  onChange: syncWeatherUI,
+});
+function syncWeatherUI(state = weather.state) {
+  weatherHudEl.options[0].textContent = `창밖 실시간 (${state.hudSummary})`;
+  weatherModeEl.options[0].textContent = state.isLive
+    ? `실시간 현지 · 大山 (${state.hudSummary})`
+    : '실시간 현지 · 大山リアルタイム';
+  weatherModeEl.value = weatherHudEl.value = weather.mode;
+  weatherHudEl.title = `창밖 풍경 · 窓外の季節・天気 — ${state.hudSummary}`;
+}
+function applyWeatherLighting(env) {
+  daisenLandscape?.setWeather(env);
+  sun.intensity = env.sunIntensity;
+  sun.color.setRGB(env.sunRgb[0], env.sunRgb[1], env.sunRgb[2]);
+  hemiLight.color.setRGB(env.hemiSky[0], env.hemiSky[1], env.hemiSky[2]);
+  for (const mesh of lobbySunlightMeshes) {
+    mesh.visible = env.floorSunOpacity > 0.015;
+    mesh.material.opacity = env.floorSunOpacity;
+    mesh.material.color.setRGB(env.floorSunRgb[0], env.floorSunRgb[1], env.floorSunRgb[2]);
+  }
+}
+function selectWeatherMode(value, announce = false) {
+  const state = weather.select(value, true);
+  syncWeatherUI(state);
+  if (announce) {
+    const label = weatherHudEl.options[weatherHudEl.selectedIndex]?.textContent || state.hudSummary;
+    showHint(`창밖 풍경 변경 · ${label}`);
+  }
+}
+function cycleWeatherMode() {
+  if (!renderer) return;
+  const state = weather.cycle();
+  syncWeatherUI(state);
+  const label = weatherHudEl.options[weatherHudEl.selectedIndex]?.textContent || state.hudSummary;
+  showHint(`창밖 풍경 변경 · ${label}`);
+}
+for (const control of [weatherModeEl, weatherHudEl]) {
+  control.addEventListener('change', () => {
+    selectWeatherMode(control.value);
+    if (control === weatherHudEl) control.blur();
+  });
+}
+syncWeatherUI();
+applyWeatherLighting(weather.state);
+weather.refreshLive();
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) weather.refreshLive(false);
+});
 
 /* ── 방문 발자국 설정: 2D 모드에서도 선택을 유지한다. ── */
 let tracePreferences;
@@ -3846,6 +3912,7 @@ async function init() {
       return;
     }
     buildMuseum(manifest);
+    applyWeatherLighting(weather.state);
     let traceStorage;
     try { traceStorage = sessionStorage; } catch {}
     // 발자국은 부가 기능이다. 만들지 못해도 3D 입장은 막지 않는다.
@@ -3974,6 +4041,7 @@ function loop() {
   if (cinemaCtl) cinemaCtl.tick(dt);
   if (secretProjectionCtl) secretProjectionCtl.update();
   guestbookScreen?.update(dt, player, controlsActive && !viewerOpen);
+  applyWeatherLighting(weather.update(dt, document.hidden));
   daisenLandscape?.update(dt, controlsActive);
   if (shouldRender(performance.now())) {
     updateHiddenAreas();
@@ -3989,6 +4057,7 @@ window.__m = { player, rooms, artworks, keys, joy, drag, renderer, scene, camera
   challenge,
   get cinema() { return cinemaCtl; },
   get landscape() { return daisenLandscape; },
+  get weather() { return weather; },
   get visitorTraces() { return visitorTraces; },
   get guestbookScreen() { return guestbookScreen; },
   get secretProjection() { return secretProjectionCtl; },
@@ -4007,6 +4076,7 @@ window.__m = { player, rooms, artworks, keys, joy, drag, renderer, scene, camera
     updateRooms(performance.now());
     camera.position.copy(player.pos);
     camera.rotation.set(player.pitch, player.yaw, 0);
+    applyWeatherLighting(weather.update(0, document.hidden));
     daisenLandscape?.update(0);
     updateHiddenAreas();
     renderer.render(scene, camera);

@@ -9,7 +9,7 @@ import { createGuestbookScreen } from './guestbook-screen.js';
 import { createLobbyFinish, createUpperLobbyFinish, lobbyCeiling, addOakBench } from './lobby-atmosphere.js';
 import { createGraphicsQuality } from './graphics-quality.js';
 import { createGalleryLighting, finishSurface, cinemaWallMaterial, cinemaCeilingMaterial } from './gallery-lighting.js';
-import { createDaisenLandscape } from './daisen-landscape.js';
+import { createDaisenLandscape, createBowlerHatDecal } from './daisen-landscape.js';
 import { createCinemaPlayback, createCinemaScreen, prepareCinemaVideo, cinemaVideoSource } from './cinema-playback.js';
 
 let guestbookScreen = null;
@@ -1757,6 +1757,14 @@ function buildMuseum(manifest) {
       scene.add(glass);
       windowBoxes.push(new THREE.Box3().setFromObject(glass));
       addCollider(W / 2 + T / 2, cz, T, L, def.floor);
+      if (def.upper) {
+        // 우에다 쇼지 사진미술관 2층 전망 창 오마주: 유리창 안쪽에 붙은 작은 중절모(山高帽) 실루엣.
+        // 창가와의 거리에 따라 다이센산 정상 위에 모자가 씌워지거나 구름 속에 떠 보인다.
+        const bowlerHat = createBowlerHatDecal(THREE);
+        bowlerHat.position.set(W / 2 + T / 2 - 0.012, yBase + 2.86, zFrom - 1.75);
+        bowlerHat.rotation.y = -Math.PI / 2;
+        scene.add(bowlerHat);
+      }
       // 유리 멀리언(기둥)
       for (let i = 0; i <= 4; i++) {
         const mz = zTo + (L / 4) * i;

@@ -1,5 +1,22 @@
 import * as THREE from './lib/three.module.js';
 
+// 두 층에 같은 창빛을 쓴다. 비나 눈으로 직사광이 사라져도 하늘의 확산광은 남긴다.
+export function createWindowLighting() {
+  const windowSun = { value: new THREE.Color() };
+  const windowSky = { value: new THREE.Color() };
+  return {
+    windowSun, windowSky,
+    update(env) {
+      windowSun.value.fromArray(env.floorSunRgb).multiplyScalar(env.floorSunOpacity);
+      const haze = Math.max(env.rainIntensity, env.snowIntensity, env.fogIntensity);
+      const light = 0.06 + 0.94 * env.daylight * (1 - 0.32 * haze - 0.12 * env.cloudiness);
+      windowSky.value.fromArray(env.hemiSky).multiplyScalar(light);
+      windowSky.value.r *= 1 + 0.45 * env.sunsetMix;
+      windowSky.value.b *= 1 - 0.32 * env.sunsetMix;
+    },
+  };
+}
+
 // 구조물 병합 뒤에도 무늬가 이어지도록 월드 좌표를 쓴다. 사진과 영상의 재질은 건드리지 않는다.
 export function finishSurface(material, key, lighting, uniforms = {}, declarations = '') {
   material.customProgramCacheKey = () => key;
@@ -57,7 +74,7 @@ export const lobbyReflection = `
     float windowLight = smoothstep(0.25,1.0,h) * smoothstep(-0.2,1.0,5.2-h)
       * smoothstep(-0.2,0.8,min(z,14.0-z));
     if (graphicsLevel == 2) windowLight *= 1.0-0.6*bell((mod(z+1.75,3.5)-1.75)/0.19);
-    outgoingLight += vec3(0.097,0.126,0.15)*windowLight;
+    outgoingLight += vec3(0.097,0.126,0.15)*windowLight*windowSky;
   }
 `;
 
@@ -73,6 +90,7 @@ const galleryGLSL = `
   uniform vec3 northRoom;
   // 1층 Day 2 동쪽 파노라마 창 범위(zMin, zMax). 창이 없으면 x > y로 비활성화.
   uniform vec2 dayWindow;
+  uniform vec3 windowSky;
   vec3 hallAt(float z) { return z > southRoom.y ? southRoom : northRoom; }
   vec4 lampAt(float z) { return texture2D(lamps, vec2(-z / floorLength, 0.5)) * 3.0; }
 `;
@@ -97,7 +115,7 @@ const wallLight = `
       * smoothstep(-0.2, 0.2, p.x);
     outgoingLight = edgeShade * (vec3(0.122,0.121,0.118) + vec3(0.51,0.422,0.308)*beam
       + vec3(0.064,0.056,0.044)*bell((h-1.85)/1.9)
-      + vec3(0.042,0.050,0.056)*dayBounce);
+      + vec3(0.042,0.050,0.056)*dayBounce*windowSky);
     outgoingLight *= 1.0-0.65*lineMask(h-top+0.075,0.015);
   }
 `;
@@ -161,7 +179,7 @@ const floorLight = `
     float bench = (1.0-hall.z)*bell(x/0.62)*exp(-pow(abs(p.z-(hall.x+hall.y)*0.5)/1.56,4.0));
     outgoingLight = (vec3(0.045,0.045,0.044) + vec3(0.036,0.030,0.022)*pool
       + vec3(0.072,0.060,0.045)*stripe + vec3(0.068,0.056,0.041)*wash
-      + vec3(0.052,0.064,0.074)*daySpill + vec3(0.115,0.145,0.170)*dayReflect
+      + (vec3(0.052,0.064,0.074)*daySpill + vec3(0.115,0.145,0.170)*dayReflect)*windowSky
       + 0.063*outgoingLight)
       * (1.0-0.68*bench)*(1.0-0.35*seam)*(1.0-0.64*exp(-d*2.6));
   } else if (p.z >= 0.0 && elevation > 0.0) {
@@ -219,11 +237,12 @@ export function cinemaCeilingMaterial(cz, halfWidth) {
   }, 'uniform float cinemaCz; uniform float cinemaHalfW;');
 }
 
-export function createGalleryLighting(halls, floorMaterial, wallHeight, mobile, graphicsLevel, dayWindow = null) {
+export function createGalleryLighting(halls, floorMaterial, wallHeight, mobile, graphicsLevel,
+  dayWindow = null, { windowSky } = createWindowLighting()) {
   const [south, north] = halls;
   const bounds = h => new THREE.Vector3(h.zFrom, h.zTo, Number(h.usePartition));
   const uniforms = {
-    graphicsLevel, lamps: { value: null }, floorLength: { value: -north.zTo },
+    graphicsLevel, windowSky, lamps: { value: null }, floorLength: { value: -north.zTo },
     elevation: { value: south.elevation }, halfWidth: { value: south.W / 2 }, wallHeight: { value: wallHeight },
     southRoom: { value: bounds(south) }, northRoom: { value: bounds(north) },
     dayWindow: { value: new THREE.Vector2(dayWindow ? dayWindow.zMin : 1, dayWindow ? dayWindow.zMax : -1) },

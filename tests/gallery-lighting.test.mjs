@@ -1,9 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from '../lib/three.module.js';
-import { createGalleryLighting, lampDistances } from '../gallery-lighting.js';
+import { createGalleryLighting, createWindowLighting, lampDistances } from '../gallery-lighting.js';
+import { computeDaisenEnvironment } from '../daisen-weather.js';
 
 const photo = (x, z, day = 1) => ({ pos: { x, z }, item: { day } });
+
+test('window reflections keep diffuse light in rain, warm at sunset and dim at night', () => {
+  const light = createWindowLighting();
+  const sun = light.windowSun.value, sky = light.windowSky.value;
+  const update = (time, weatherCode = 0) => light.update(computeDaisenEnvironment({
+    nowMs: Date.parse(`2026-07-15T${time}:00+09:00`), liveData: { weatherCode },
+  }));
+  update('12:00');
+  const noonSun = sun.r, noonSky = sky.r;
+  update('12:00', 63);
+  assert.ok(sun.r < noonSun * 0.1);
+  assert.ok(sky.r > 0.25 && sky.r < noonSky);
+  update('19:00');
+  assert.ok(sun.r > sun.b && sky.r > sky.b);
+  update('00:00');
+  assert.ok(sun.r < 0.001 && sky.r < 0.1 && sky.b > sky.r);
+});
 
 test('the light map separates both walls and both sides of a partition at irregular intervals', () => {
   const x = [-5.97, -0.19, 0.19, 5.97];
@@ -53,6 +71,7 @@ test('fixtures face the correct wall and leave projectors, stair openings and ot
   for (const z of [12,16,32]) assert.equal(data[z*16*4+3],255);
   const stone = { ...THREE.ShaderLib.standard, uniforms: {} };
   floor.onBeforeCompile(stone);
+  assert.equal(stone.uniforms.windowSky, shader.uniforms.windowSky);
   level.value = 0;
   assert.equal(shader.uniforms.graphicsLevel.value, 0);
   assert.equal(stone.uniforms.graphicsLevel.value, 0);

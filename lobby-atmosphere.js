@@ -1,5 +1,5 @@
 import * as THREE from './lib/three.module.js';
-import { finishSurface, lobbyReflection } from './gallery-lighting.js';
+import { createWindowLighting, finishSurface, lobbyReflection } from './gallery-lighting.js';
 
 export function lobbyCeiling() {
   return finishSurface(new THREE.MeshBasicMaterial({ side: THREE.BackSide }), 'lobby-ceiling', `
@@ -258,7 +258,7 @@ function upperSunlightTexture(sun, stair, mobile) {
   return tex;
 }
 
-function makeLobbyConcreteMaterial(elevation, key) {
+function makeLobbyConcreteMaterial(elevation, key, windowSun) {
   const concrete = getConcreteMaps();
   const concreteWall = new THREE.MeshStandardMaterial({ map: concrete.color, bumpMap: concrete.height,
     bumpScale: 0.014, roughness: 0.86, metalness: 0, envMapIntensity: 0.52 });
@@ -273,13 +273,13 @@ function makeLobbyConcreteMaterial(elevation, key) {
     outgoingLight += titleWash*vec3(0.11,0.095,0.075);
     outgoingLight += gbWash*vec3(0.08,0.07,0.055);
     float sunlight = smoothstep(4.3,4.46,p.x+0.58*h)*smoothstep(0.15,0.25,h);
-    outgoingLight += sunlight*vec3(0.56,0.50,0.38)*step(0.0,p.z);
-  `, { lobbyElevation: { value: elevation } }, 'uniform float lobbyElevation;');
+    outgoingLight += sunlight*vec3(0.56,0.50,0.38)*step(0.0,p.z)*windowSun;
+  `, { windowSun, lobbyElevation: { value: elevation } }, 'uniform float lobbyElevation; uniform vec3 windowSun;');
   return concreteWall;
 }
 
-export function createLobbyFinish({ sun, stair, mobile, graphicsLevel }) {
-  const concreteWall = makeLobbyConcreteMaterial(0, 'lobby-concrete-1f');
+export function createLobbyFinish({ sun, stair, mobile, graphicsLevel, windowLighting = createWindowLighting() }) {
+  const concreteWall = makeLobbyConcreteMaterial(0, 'lobby-concrete-1f', windowLighting.windowSun);
   const group = new THREE.Group(); group.name = 'lobby-atmosphere';
   const stone = finishSurface(stoneMaterial(), 'lobby-stone', `
     float stairShade = bell((p.x-stairCenter)/1.68)*smoothstep(stairRun.x-0.8,stairRun.x+2.2,p.z)
@@ -289,10 +289,10 @@ export function createLobbyFinish({ sun, stair, mobile, graphicsLevel }) {
     ${lobbyReflection}
     outgoingLight *= 1.0-0.69*stairShade;
   `, {
-    graphicsLevel,
+    graphicsLevel, windowSky: windowLighting.windowSky,
     stairCenter: { value: (stair.xMin + stair.xMax) / 2 },
     stairRun: { value: new THREE.Vector2(stair.zTop, stair.zBottom) },
-  }, 'uniform int graphicsLevel; uniform float stairCenter; uniform vec2 stairRun;');
+  }, 'uniform int graphicsLevel; uniform float stairCenter; uniform vec2 stairRun; uniform vec3 windowSky;');
   const floor = new THREE.Mesh(new THREE.PlaneGeometry(16, 14), stone);
   floor.rotation.x = -Math.PI / 2; floor.position.set(0, 0.007, 7); group.add(floor);
   const light = new THREE.Mesh(new THREE.PlaneGeometry(16, 14), new THREE.MeshBasicMaterial({
@@ -338,8 +338,8 @@ export function createLobbyFinish({ sun, stair, mobile, graphicsLevel }) {
 }
 
 // 2층 로비(다이센 전망 라운지): 정교한 노출 콘크리트, 오후 햇살 투영, 전망용 오크 벤치.
-export function createUpperLobbyFinish({ sun, stair, elevation, mobile }) {
-  const concreteWall = makeLobbyConcreteMaterial(elevation, 'lobby-concrete-2f');
+export function createUpperLobbyFinish({ sun, stair, elevation, mobile, windowLighting = createWindowLighting() }) {
+  const concreteWall = makeLobbyConcreteMaterial(elevation, 'lobby-concrete-2f', windowLighting.windowSun);
   const group = new THREE.Group(); group.name = 'upper-lobby-atmosphere';
   const light = new THREE.Mesh(new THREE.PlaneGeometry(16, 14), new THREE.MeshBasicMaterial({
     map: upperSunlightTexture(sun, stair, mobile), transparent: true, depthWrite: false, toneMapped: false,

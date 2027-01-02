@@ -36,7 +36,7 @@ jobs:
       - name: Prepare public site
         run: |
           mkdir -p _site
-          cp index.html main.js social.js visitor-traces.js guestbook-screen.js lobby-atmosphere.js gallery-lighting.js graphics-quality.js daisen-landscape.js daisen-weather.js cinema-playback.js firebase-config.js quiz-data.js manifest.json .nojekyll _site/
+          cp index.html main.js social.js visitor-traces.js guestbook-screen.js lobby-atmosphere.js gallery-lighting.js graphics-quality.js daisen-landscape.js daisen-weather.js window-ambience.js cinema-playback.js firebase-config.js quiz-data.js manifest.json .nojekyll _site/
           cp -R lib assets _site/
           test -f _site/index.html
           test -f _site/visitor-traces.js
@@ -47,6 +47,12 @@ jobs:
           test -f _site/graphics-quality.js
           test -f _site/daisen-landscape.js
           test -f _site/daisen-weather.js
+          test -f _site/window-ambience.js
+          test -f _site/assets/window-birds.mp3
+          test -f _site/assets/window-cicadas.mp3
+          test -f _site/assets/window-crickets.mp3
+          test -f _site/assets/window-rain.mp3
+          test -f _site/assets/window-wind.mp3
           test -f _site/cinema-playback.js
           test -f _site/firebase-config.js
           test -f _site/quiz-data.js

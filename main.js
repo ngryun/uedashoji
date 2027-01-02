@@ -8,15 +8,18 @@ import { createVisitorTraces, tracePreference, saveTracePreference, traceName, s
 import { createGuestbookScreen } from './guestbook-screen.js';
 import { createLobbyFinish, createUpperLobbyFinish, lobbyCeiling, addOakBench } from './lobby-atmosphere.js';
 import { createGraphicsQuality } from './graphics-quality.js';
-import { createGalleryLighting, finishSurface, cinemaWallMaterial, cinemaCeilingMaterial } from './gallery-lighting.js';
+import { createGalleryLighting, createWindowLighting, finishSurface, cinemaWallMaterial, cinemaCeilingMaterial }
+  from './gallery-lighting.js';
 import { createDaisenLandscape, createBowlerHatDecal } from './daisen-landscape.js';
 import { createDaisenWeatherController } from './daisen-weather.js';
+import { createWindowAmbience } from './window-ambience.js';
 import { createCinemaPlayback, createCinemaScreen, prepareCinemaVideo, cinemaVideoSource } from './cinema-playback.js';
 
 let guestbookScreen = null;
 let visitorTraces = null;
 let lobbyAtmosphere = null;
 const lobbySunlightMeshes = [];
+const windowLighting = createWindowLighting();
 let daisenLandscape = null;
 let screenWatchStarted = false;
 function startScreenWatch() {
@@ -315,11 +318,66 @@ function finishMesh(geometry, finish) {
   return mesh;
 }
 // 유리 한 겹만 그리고 비스듬히 바라볼 때 실내 환경맵의 반사가 짙어지게 한다.
-const glassMat = new THREE.MeshPhysicalMaterial({ color: 0xdfeef2, transparent: true, opacity: 0.13,
+const glassMat = new THREE.MeshPhysicalMaterial({ color: 0xdfeef2, transparent: true, opacity: 0.13, depthWrite: false,
   roughness: 0.05, metalness: 0, side: THREE.DoubleSide, forceSinglePass: true });
+const paneWeather = { graphicsLevel };
 finishSurface(glassMat, 'window-reflection', `
   float grazing = 1.0-abs(normalize(cameraPosition-p).x);
   diffuseColor.a += 0.45*grazing*grazing;
+  if (graphicsLevel > 0 && uRain > 0.01) {
+    float pixel = max(0.0001, 0.55 * length(fwidth(p.zy)));
+    float top = p.x > 7.0 ? ${WALL_H.toFixed(1)} : 3.4;
+    float exposure = 1.0 - smoothstep(0.27, 0.88, mod(p.y, ${FLOOR_HEIGHT}) / top);
+    float wet = uRain * exposure * (1.0 - smoothstep(0.005, 0.014, pixel));
+    if (wet > 0.001) {
+      vec2 drops = paneDrops(p.zy, pixel) * wet;
+      // 물방울 위쪽의 어두운 테두리와 아래쪽의 하늘빛을 한 번에 합성한다.
+      vec3 sky = vec3(1.15,1.35,1.52) * (0.07 + 0.93 * uDaylight);
+      outgoingLight = mix(outgoingLight, vec3(0.012,0.017,0.022), min(1.0,drops.x)) + sky * drops.y;
+      diffuseColor.a = mix(diffuseColor.a, 0.76, min(1.0, drops.x));
+    }
+  }
+`, paneWeather, `
+  uniform int graphicsLevel;
+  uniform float uRain, uDaylight, atmosphereTime;
+  vec3 paneSeed(vec2 cell) {
+    vec3 s = fract(cell.xyx * vec3(0.1031, 0.1030, 0.0973));
+    s += dot(s, s.yzx + 33.33);
+    return fract((s.xxy + s.yzz) * s.zyx);
+  }
+  vec2 paneBead(vec2 d, float r, float pixel) {
+    float edge = 1.0 - smoothstep(r-pixel, r+pixel, length(d));
+    if (edge <= 0.0) return vec2(0.0);
+    float shine = smoothstep(0.04,0.62, -d.y/r) + bell(length(d/r - vec2(-0.28,0.46))*4.8);
+    return vec2(1.0, shine) * edge * min(1.0, r/pixel);
+  }
+  vec2 paneDrops(vec2 p, float pixel) {
+    // 유리 표면에 고정한 작은 물방울은 제각각 맺히고 사라진다.
+    vec2 grid = p * 8.7;
+    vec3 bead = paneSeed(floor(grid));
+    float life = fract(atmosphereTime * (0.04 + 0.05 * bead.x) + 11.9 * bead.y);
+    float grow = smoothstep(0.0,0.22,life) * (1.0 - smoothstep(0.84,1.0,life));
+    vec2 d = (fract(grid) - 0.08 - 0.84 * bead.xy) / 8.7;
+    vec2 drops = paneBead(d, 0.0016 + 0.0048 * bead.z * bead.z * grow, pixel) * grow;
+
+    // 커진 방울은 중력으로 흐르며 같은 굽은 경로에 짧고 끊어진 물자국을 남긴다.
+    vec2 lane = p * vec2(3.8, 1.1);
+    lane.y += floor(lane.x) * 0.618;
+    vec3 seed = paneSeed(floor(lane) + 17.0);
+    float t = fract(atmosphereTime * (0.08 + 0.12 * seed.y) + seed.z);
+    float flow = smoothstep(0.50,0.83,seed.x) * smoothstep(0.0,0.14,t) * (1.0 - smoothstep(0.8,1.0,t));
+    float x = (fract(lane.x) - 0.14 - 0.72*seed.y) / 3.8;
+    // 표면장력에 잠깐 멈췄다가 다시 흐르는 거리는 방울마다 다르다.
+    float travel = mix(smoothstep(0.08,0.47,t), smoothstep(0.49,0.87,t), 0.26 + 0.47*seed.z);
+    float y = (fract(lane.y) - 0.81 + 0.73*travel) / 1.1;
+    if (flow <= 0.0 || abs(x) > 0.04 || y < -0.04 || y > 0.16) return drops;
+    x += 0.004*sin(28.0*p.y+seed.x*14.0) + 0.0015*sin(91.0*p.y);
+    float stretch = 0.92 - 0.39 * abs(sin(6.283*t));
+    drops += flow * paneBead(vec2(x, y*stretch), 0.0054 + 0.0025*seed.x, pixel);
+    float trail = smoothstep(0.0,0.016,y) * (1.0 - smoothstep(0.025,0.155,y));
+    float pearls = smoothstep(0.2,0.94,sin(155.0*p.y + 2.0*sin(48.0*p.y+seed.z)));
+    return drops + vec2(0.51,0.17) * flow * trail * (0.20+pearls) * bell(x / (0.002 + pixel));
+  }
 `);
 function glassPane(length, height) {
   const pane = new THREE.Mesh(new THREE.PlaneGeometry(length, height), glassMat);
@@ -982,8 +1040,8 @@ function buildStaircase(stair) {
   const stepMat = new THREE.MeshStandardMaterial({ color: 0xd8d5ce, roughness: 0.72, metalness: 0.03 });
   if (stair === PRIMARY_STAIR) finishSurface(stepMat, 'sunlit-stairs', `
     float sunlit = smoothstep(5.05,5.16,p.x+p.y*0.40);
-    outgoingLight *= 0.38+0.79*sunlit;
-  `);
+    outgoingLight *= 0.38+0.79*sunlit*windowSun;
+  `, { windowSun: windowLighting.windowSun }, 'uniform vec3 windowSun;');
 
   // 뜬 계단: 얇은 디딤판 + 양옆 경사 보(스트링거)만 남겨 계단 아래가 트여 보이게 한다.
   const treadT = 0.09;
@@ -1651,7 +1709,7 @@ function buildMuseum(manifest) {
       map: floorTexI, roughness: 0.3, metalness: 0.06, envMapIntensity: 0.85,
     });
     lighting.push(createGalleryLighting(defs.filter(d => d.type === 'hall'), floorMat, WALL_H, IS_TOUCH, graphicsLevel,
-      defs[0].floor === 0 ? day2WindowBounds : null));
+      defs[0].floor === 0 ? day2WindowBounds : null, windowLighting));
     if (defs[0].floor === 1) upperFloorMaterial = floorMat;
     const fullZMin = zEnd - 4, fullZMax = 18;
     const openings = stairways.map(stairOpening);
@@ -1720,9 +1778,10 @@ function buildMuseum(manifest) {
     if (def.type === 'cinema') {
       buildCinema(def, roomGroup);
     } else if (def.type === 'lobby') {
+      const lobby = { sun: sun.position, stair: PRIMARY_STAIR, mobile: IS_TOUCH, windowLighting };
       const finish = def.upper
-        ? createUpperLobbyFinish({ sun: sun.position, stair: PRIMARY_STAIR, elevation: yBase, mobile: IS_TOUCH })
-        : createLobbyFinish({ sun: sun.position, stair: PRIMARY_STAIR, mobile: IS_TOUCH, graphicsLevel });
+        ? createUpperLobbyFinish({ ...lobby, elevation: yBase })
+        : createLobbyFinish({ ...lobby, graphicsLevel });
       const lobbyConcrete = (width, height) => finish.concreteMaterial(width, height);
       if (finish.sunlightMesh) lobbySunlightMeshes.push(finish.sunlightMesh);
       if (def.upper) {
@@ -1793,8 +1852,10 @@ function buildMuseum(manifest) {
       });
 
       if (!def.upper) {
-        daisenLandscape = createDaisenLandscape({ scene, camera,
+        daisenLandscape = createDaisenLandscape({ scene, camera, sandMaterial: sand.material,
           zEnd: floorDefs[0][floorDefs[0].length - 1].zTo, mobile: IS_TOUCH, graphicsLevel });
+        const { uRain, uDaylight, atmosphereTime } = daisenLandscape.sky.material.uniforms;
+        Object.assign(paneWeather, { uRain, uDaylight, atmosphereTime });
 
         // 마스코트 입간판 — 입장하는 관람객을 맞이하도록 로비에 세운다.
         buildStandee(-3.4, zFrom - 7, def.floor, 1, zFrom - 2.5, 1.5);
@@ -2137,7 +2198,6 @@ document.addEventListener('keydown', (e) => {
     else if (e.code === 'KeyF') toggleTracesShortcut();
     else if (e.code === 'KeyM') toggleBgmShortcut();
     else if (e.code === 'KeyQ') cycleGraphicsMode();
-    else if (e.code === 'KeyO' && typeof cycleWeatherMode === 'function') cycleWeatherMode();
   }
 });
 document.addEventListener('keyup', (e) => { keys[e.code] = false; });
@@ -2411,30 +2471,39 @@ for (const control of [graphicsMode, graphicsHud]) {
 applyGraphics();
 document.addEventListener('visibilitychange', () => graphics.pause());
 
-/* ── 창밖 계절·날씨 연동 (다이센 현지 실시간 + 프리셋) ── */
-const weatherModeEl = document.getElementById('weatherMode');
+/* ── 다이센 현지 날씨와 창가 소리 ── */
+const weatherSetting = document.getElementById('weatherSetting');
 const weatherHudEl = document.getElementById('weatherHud');
-for (const option of weatherModeEl.options) {
-  weatherHudEl.add(new Option('창밖 ' + option.textContent, option.value));
-}
-document.getElementById('weatherSetting').hidden = !renderer;
-let weatherStorage = null;
-try { weatherStorage = localStorage; } catch {}
-const weather = createDaisenWeatherController({
-  urlMode: new URLSearchParams(location.search).get('weather'),
-  storage: weatherStorage,
-  onChange: syncWeatherUI,
+const compactWeather = window.matchMedia('(max-width: 520px)');
+weatherSetting.hidden = !renderer;
+const windowAmbience = createWindowAmbience();
+const windowSoundToggle = document.getElementById('rainSoundToggle');
+document.getElementById('rainSoundSetting').hidden = !renderer || !(window.AudioContext || window.webkitAudioContext);
+const windowSoundKey = 'museum.windowRain.v1'; // 기존 빗소리 음소거 선택도 유지한다.
+try { windowSoundToggle.checked = localStorage.getItem(windowSoundKey) !== 'off'; } catch {}
+windowSoundToggle.addEventListener('change', () => {
+  try { localStorage.setItem(windowSoundKey, windowSoundToggle.checked ? 'on' : 'off'); } catch {}
+  if (!windowSoundToggle.checked) windowAmbience.sleep();
+  else if (controlsActive) windowAmbience.unlock();
 });
+const weather = createDaisenWeatherController({ onChange: syncWeatherUI });
 function syncWeatherUI(state = weather.state) {
-  weatherHudEl.options[0].textContent = `창밖 실시간 (${state.hudSummary})`;
-  weatherModeEl.options[0].textContent = state.isLive
-    ? `실시간 현지 · 大山 (${state.hudSummary})`
-    : '실시간 현지 · 大山リアルタイム';
-  weatherModeEl.value = weatherHudEl.value = weather.mode;
-  weatherHudEl.title = `창밖 풍경 · 窓外の季節・天気 — ${state.hudSummary}`;
+  const unavailable = state.status === 'unavailable';
+  const summary = state.hasLiveMeteo ? state.hudSummary : unavailable ? '날씨 재연결 중' : '날씨 확인 중';
+  const summaryJa = state.hasLiveMeteo ? state.conditionJa : unavailable ? '再接続中' : '天気を取得中';
+  const locationLabel = state.hasLiveMeteo ? '다이센 실시간' : '다이센';
+  weatherSetting.textContent = `${locationLabel} · ${summary}　大山 ${summaryJa}`;
+  const temperature = state.temperatureC == null ? '' : ` ${Math.round(state.temperatureC)}°C`;
+  const brief = state.conditionKo.split('·')[0] + temperature;
+  weatherHudEl.textContent = !state.hasLiveMeteo ? summary
+    : compactWeather.matches ? brief : `실시간 · ${summary}`;
+  weatherHudEl.title = weatherSetting.title = state.hasLiveMeteo
+    ? `다이센 실시간 · 大山 ${state.seasonJa} ${summaryJa} · ${state.weatherTime.slice(11, 16)} JST · Open-Meteo`
+    : weatherSetting.textContent;
 }
 function applyWeatherLighting(env) {
   daisenLandscape?.setWeather(env);
+  windowLighting.update(env);
   sun.intensity = env.sunIntensity;
   sun.color.setRGB(env.sunRgb[0], env.sunRgb[1], env.sunRgb[2]);
   hemiLight.color.setRGB(env.hemiSky[0], env.hemiSky[1], env.hemiSky[2]);
@@ -2444,33 +2513,16 @@ function applyWeatherLighting(env) {
     mesh.material.color.setRGB(env.floorSunRgb[0], env.floorSunRgb[1], env.floorSunRgb[2]);
   }
 }
-function selectWeatherMode(value, announce = false) {
-  const state = weather.select(value, true);
-  syncWeatherUI(state);
-  if (announce) {
-    const label = weatherHudEl.options[weatherHudEl.selectedIndex]?.textContent || state.hudSummary;
-    showHint(`창밖 풍경 변경 · ${label}`);
-  }
-}
-function cycleWeatherMode() {
-  if (!renderer) return;
-  const state = weather.cycle();
-  syncWeatherUI(state);
-  const label = weatherHudEl.options[weatherHudEl.selectedIndex]?.textContent || state.hudSummary;
-  showHint(`창밖 풍경 변경 · ${label}`);
-}
-for (const control of [weatherModeEl, weatherHudEl]) {
-  control.addEventListener('change', () => {
-    selectWeatherMode(control.value);
-    if (control === weatherHudEl) control.blur();
-  });
-}
 syncWeatherUI();
+compactWeather.addEventListener('change', () => syncWeatherUI());
 applyWeatherLighting(weather.state);
 weather.refreshLive();
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) weather.refreshLive(false);
+  if (document.hidden) windowAmbience.sleep(true);
+  else weather.refreshLive();
 });
+window.addEventListener('online', () => weather.refreshLive(true));
+window.addEventListener('pagehide', () => windowAmbience.sleep(true));
 
 /* ── 방문 발자국 설정: 2D 모드에서도 선택을 유지한다. ── */
 let tracePreferences;
@@ -2711,6 +2763,7 @@ function enterMuseum(auto = false) {
   startScreenWatch();
   visitorTraces?.start();
   startBgm(); // 사용자 제스처 시점이라 자동재생 정책에 걸리지 않는다.
+  if (windowSoundToggle.checked) windowAmbience.unlock();
   document.body.classList.add('playing');
   startEl.classList.add('hidden');
   startEl.setAttribute('aria-hidden', 'true');
@@ -3924,9 +3977,12 @@ async function init() {
       visitorTraces = null;
       console.warn('[traces] 방문 발자국을 사용할 수 없습니다', err);
     }
-    // 시각 검수용: ?preview=video, day2-stair, secret-projection으로 시작 위치를 바꾼다.
+    // 시각 검수용으로 시작 위치만 바꾼다. 일반 관람의 시작점은 그대로 둔다.
     const preview = new URLSearchParams(location.search).get('preview');
-    if (preview === 'video') {
+    if (preview === 'weather') {
+      spawnPoint.set(6.6, EYE, 12.25);
+      player.yaw = -Math.PI / 2;
+    } else if (preview === 'video') {
       const previewArt = artworks.find(art => art.isVideo);
       if (previewArt) {
         const normal = new THREE.Vector3(0, 0, 1).applyQuaternion(previewArt.group.quaternion);
@@ -4041,7 +4097,11 @@ function loop() {
   if (cinemaCtl) cinemaCtl.tick(dt);
   if (secretProjectionCtl) secretProjectionCtl.update();
   guestbookScreen?.update(dt, player, controlsActive && !viewerOpen);
-  applyWeatherLighting(weather.update(dt, document.hidden));
+  const env = weather.update(dt, document.hidden);
+  applyWeatherLighting(env);
+  const hearWeather = env.hasLiveMeteo && controlsActive && !viewerOpen && !document.hidden && windowSoundToggle.checked;
+  if (hearWeather) windowAmbience.update(player, windowBoxes, env, daisenLandscape?.windowGust(player.pos.y));
+  else windowAmbience.sleep();
   daisenLandscape?.update(dt, controlsActive);
   if (shouldRender(performance.now())) {
     updateHiddenAreas();

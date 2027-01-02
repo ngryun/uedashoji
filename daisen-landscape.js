@@ -1,4 +1,5 @@
 import * as THREE from './lib/three.module.js';
+import { finishSurface } from './gallery-lighting.js';
 
 // 하단 표지판을 제외하고 좌우 능선·논을 심리스하게 확장한 3840×1026 와이드 파노라마 전체를 읽는다.
 export const DAISEN_VIEW = Object.freeze({ cropBottom: 0.0, cropHeight: 1.0,
@@ -58,10 +59,8 @@ const landscapeGLSL = `
   uniform float imageReady;
   uniform float span;
   uniform float verticalScale;
-  uniform vec3 horizonColor;
-  uniform vec3 skyColor;
   uniform sampler2D cloudMask;
-  uniform float atmosphereTime;
+  uniform float windTime;
   uniform int graphicsLevel;
   uniform float uSnowLine;
   uniform float uAutumnMix;
@@ -72,123 +71,125 @@ const landscapeGLSL = `
   uniform float uCloudiness;
   uniform float uRain;
   uniform float uSnow;
-  uniform float uWind;
+  uniform float uFog;
+
+  float luminanceOf(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+
+  // 여름 원경의 밝고 어두운 결을 남긴 채 들판, 수림, 고지대에 서로 다른 색을 입힌다.
+  vec3 seasonGrade(vec3 photo, vec2 uv, float y) {
+    float luma = luminanceOf(photo);
+    float paddy = 1.0 - smoothstep(0.077, 0.100, y);
+    float forest = (1.0 - paddy) * (1.0 - smoothstep(0.17, 0.29, y));
+    float green = smoothstep(0.0, 0.055, photo.g - photo.b);
+    photo *= mix(vec3(1.0), vec3(1.18, 1.33, 0.88), uSpringMix * (0.30 + 0.70 * green));
+    if (uAutumnMix > 0.001) {
+      float grove = texture2D(cloudMask, uv * vec2(8.0, 2.5)).r;
+      vec3 leaves = mix(vec3(1.88, 0.47, 0.21), vec3(2.34, 1.06, 0.28), grove);
+      vec3 maple = (0.005 + luma) * leaves;
+      vec3 harvest = vec3(1.58, 1.02, 0.32) * (0.02 + luma);
+      photo = mix(photo, maple, forest * uAutumnMix * (0.35 + 0.53 * smoothstep(0.0, 0.026, photo.g - photo.b)));
+      photo = mix(photo, harvest, paddy * uAutumnMix);
+    }
+
+    // 산비탈의 원래 명암과 국소 대비로 골짜기, 눈 쌓인 능선과 그늘을 구분한다.
+    if (uSnowLine > 0.05 && y > 0.15 && y < 0.38) {
+      float average = luminanceOf(textureLod(backdrop, uv, 3.5).rgb);
+      float relief = clamp((luma - min(average, 0.18)) * 11.0 + (luma - 0.14) * 3.0, -0.65, 0.72);
+      float snowFloor = mix(0.395, 0.192, uSnowLine);
+      float height = y + 0.080 * relief;
+      float cover = smoothstep(snowFloor - 0.032, snowFloor + 0.055, height)
+        * smoothstep(0.15, 0.24, y) * smoothstep(0.05, 0.4, uSnowLine);
+      vec3 snow = mix(vec3(0.18, 0.27, 0.40), vec3(0.91, 0.95, 1.0), clamp(0.47 + relief, 0.0, 1.0));
+      photo = mix(photo, snow, cover * 0.94);
+    }
+    vec3 bareTrees = vec3(0.90, 1.0, 1.12) * (0.006 + luma);
+    if (uFrostMix > 0.15 && forest > 0.0) {
+      // 밝게 드러난 수관에만 눈이 얹히도록 숲의 국소 명암을 읽는다.
+      float grove = luminanceOf(textureLod(backdrop, uv, 2.4).rgb);
+      float dusting = smoothstep(0.004, 0.054, luma - grove) * smoothstep(0.25, 0.84, uFrostMix);
+      bareTrees += vec3(0.14, 0.17, 0.20) * dusting;
+    }
+    vec3 frost = vec3(0.70, 0.80, 0.92) * (0.30 + 1.8 * luma);
+    photo = mix(photo, bareTrees, uFrostMix * forest);
+    return mix(photo, frost, paddy * smoothstep(0.0, 0.86, uFrostMix));
+  }
 
   vec3 landscape(vec3 ray) {
     ray = normalize(ray);
     float elevation = ray.y / max(length(ray.xz), 0.001);
     float u = atan(ray.z, ray.x) / span + ${DAISEN_VIEW.centerU};
     float v = (elevation - ${DAISEN_VIEW.horizon}) / verticalScale;
+    float high = smoothstep(0.18, 0.85, v);
+    float overcast = smoothstep(0.32, 0.96, max(uCloudiness, max(uRain, uSnow)));
+    float light = smoothstep(0.0, 0.50, uDaylight);
 
-    // 시간대·날씨에 따른 동적 하늘 팔레트 (맑은 낮 · 흐림 · 주황-보랏빛 노을 · 달빛 야경)
-    float nightMix = 1.0 - smoothstep(0.04, 0.44, uDaylight);
-    float overcast = smoothstep(0.35, 0.95, max(uCloudiness, max(uRain, uSnow)));
-    vec3 dayHoriz = mix(vec3(0.74, 0.81, 0.86), vec3(0.72, 0.75, 0.78), overcast);
-    vec3 dayZenith = mix(vec3(0.74, 0.83, 0.92), vec3(0.68, 0.72, 0.76), overcast);
-    vec3 sunsetHoriz = vec3(0.95, 0.56, 0.36);
-    vec3 sunsetMid = vec3(0.56, 0.44, 0.60);
-    vec3 sunsetZenith = vec3(0.27, 0.30, 0.48);
-    vec3 dynHoriz = mix(dayHoriz, sunsetHoriz, uSunsetMix * 0.88);
-    vec3 dynZenith = mix(dayZenith, sunsetZenith, uSunsetMix * 0.85);
-    dynHoriz = mix(dynHoriz, vec3(0.075, 0.10, 0.16), nightMix);
-    dynZenith = mix(dynZenith, vec3(0.028, 0.042, 0.085), nightMix);
-
-    float skyGrad = smoothstep(0.0, 0.82, max(0.0, elevation));
-    vec3 sky = mix(dynHoriz, dynZenith, skyGrad);
-    if (uSunsetMix > 0.01) {
-      float band = exp(-pow((max(0.0, elevation) - 0.17) / 0.19, 2.0));
-      sky = mix(sky, sunsetMid, band * uSunsetMix * 0.46 * (1.0 - nightMix));
-    }
-
-    // 180° 이상 와이드 파노라마를 기본으로 읽고, 뒤쪽 수면 반사 등 경계 밖 각도는 줄무늬 없이 대기로 페이드한다.
+    // 전체 파노라마 바깥과 사진 로딩 전에는 가장자리와 같은 톤의 하늘로 이어진다.
     float outOfBounds = max(0.0, max(-u, u - 1.0));
-    float extendedU = u < 0.0 ? min(-u, 0.22) : (u > 1.0 ? max(1.0 - (u - 1.0), 0.78) : u);
+    float extendedU = u < 0.0 ? -u : (u > 1.0 ? 2.0 - u : u);
     float sideBlend = 1.0 - smoothstep(0.0, 0.24, outOfBounds);
     float heightBlend = (1.0 - smoothstep(0.86, 1.0, v)) * smoothstep(-0.04, 0.015, v);
     vec2 uv = vec2(clamp(extendedU, 0.001, 0.999), ${DAISEN_VIEW.cropBottom.toFixed(3)} + clamp(v, 0.0, 1.0) * ${DAISEN_VIEW.cropHeight.toFixed(3)});
     vec3 photo = texture2D(backdrop, uv).rgb;
-    float luma = dot(photo, vec3(0.2126, 0.7152, 0.0722));
 
-    // 산체·들판 영역만 정밀 분리해 구름에는 설산·단풍 색상이 번지지 않게 한다.
-    float duPeak = (extendedU - 0.525) / 0.135;
-    float duShoulder = (extendedU - 0.445) / 0.055;
-    float ridgeEnv = 0.195 + 0.205 * exp(-duPeak * duPeak) + 0.055 * exp(-duShoulder * duShoulder);
-    float inRidge = 1.0 - smoothstep(ridgeEnv - 0.012, ridgeEnv + 0.022, v);
-    float coolGreen = max(photo.g, photo.b) - photo.r;
-    float notCloud = photo.r > 0.52 ? smoothstep(0.032, 0.080, coolGreen) : 1.0;
-    float terrainMask = inRidge * notCloud;
-    float paddyMask = terrainMask * (1.0 - smoothstep(0.072, 0.105, v));
-    float slopeMask = terrainMask * smoothstep(0.085, 0.125, v);
+    // 저지대와 정상 오른쪽의 밝은 초지를 먼저 제외한 뒤 사진의 붉은 채널로 능선 경계를 찾는다.
+    float foothill = 0.132 + 0.155 * max(0.0, 1.0 - abs(extendedU - 0.53) * 7.3);
+    float skyMask = max(smoothstep(0.353, 0.38, v),
+      smoothstep(0.157, 0.27, photo.r) * smoothstep(foothill, foothill + 0.02, v));
+    float imageMix = imageReady * heightBlend * sideBlend;
+    skyMask = mix(1.0, skyMask, imageMix);
+    vec3 land = seasonGrade(photo, uv, v);
+    vec3 sky = mix(mix(vec3(0.71, 0.80, 0.88), vec3(0.32, 0.53, 0.78), high), photo, imageMix);
+    float lum = luminanceOf(sky);
+    float blue = smoothstep(0.04, 0.24, sky.b - sky.r);
+    sky *= mix(vec3(1.0), vec3(0.55, 0.79, 1.11), blue * (1.0 - overcast));
 
-    // 봄: 연두빛 신록
-    if (uSpringMix > 0.01) {
-      vec3 sprout = photo * vec3(1.06, 1.12, 0.92) + vec3(0.02, 0.035, 0.0);
-      photo = mix(photo, sprout, uSpringMix * (0.65 * paddyMask + 0.35 * slopeMask));
+    // 높은 구름과 산허리의 얇은 운무를 다른 속도로 흘려 보낸다.
+    float cloud = 0.5, veil = 0.5;
+    if (graphicsLevel > 0) {
+      vec2 flow = vec2(u * 1.25 - windTime * 0.0026, v * 1.3);
+      cloud = texture2D(cloudMask, flow).r;
+      veil = graphicsLevel == 2 ? texture2D(cloudMask,
+        vec2(u * 2.8 - windTime * 0.008, v * 3.6 + windTime * 0.002 + 0.13 * cloud)).r : cloud;
     }
-    // 가을: 기시모토 황금 들판과 다이센 너도밤나무 단풍(ブナ紅葉)
-    if (uAutumnMix > 0.01) {
-      vec3 goldenPaddy = vec3(0.58, 0.48, 0.18) * (0.55 + 1.05 * luma);
-      photo = mix(photo, goldenPaddy, uAutumnMix * paddyMask * 0.85);
-      float foliageBand = slopeMask * (1.0 - smoothstep(0.23, 0.35, v));
-      float treeVar = clamp((photo.g - photo.r) * 5.5, 0.0, 1.0);
-      vec3 russet = mix(vec3(0.46, 0.26, 0.16), vec3(0.60, 0.42, 0.18), treeVar) * (0.68 + 0.95 * luma);
-      photo = mix(photo, russet, uAutumnMix * foliageBand * 0.68);
-    }
-    // 겨울·초봄: 호키후지 능선과 화산 골짜기를 따라 내려오는 관설(雪化粧)
-    if (uSnowLine > 0.01) {
-      float snowFloor = mix(0.365, 0.108, uSnowLine);
-      float gully = (luma - 0.33) * 0.085 + (photo.b - photo.g) * 0.10;
-      float snowCover = slopeMask * smoothstep(0.01, 0.10, uSnowLine)
-        * smoothstep(snowFloor - 0.032, snowFloor + 0.050, v + gully);
-      vec3 snowShade = mix(vec3(0.74, 0.80, 0.88), vec3(0.95, 0.97, 1.0), smoothstep(0.28, 0.52, luma));
-      photo = mix(photo, snowShade, snowCover * 0.88);
-    }
-    if (uFrostMix > 0.05) {
-      vec3 frostField = mix(vec3(0.54, 0.51, 0.42), vec3(0.84, 0.87, 0.91), smoothstep(0.35, 0.92, uFrostMix));
-      photo = mix(photo, frostField * (0.68 + 0.65 * luma), paddyMask * smoothstep(0.08, 0.88, uFrostMix) * 0.82);
-    }
+    vec3 stormSky = vec3(0.68, 0.81, 0.95) * (0.055 + 0.62 * lum)
+      * (1.0 - 0.41 * high - 0.16 * cloud) * (1.0 - 0.25 * uRain);
+    sky = mix(sky, stormSky, overcast);
+    sky = mix(sky, vec3(0.63, 0.72, 0.82) * (1.0 - 0.54 * high), 0.32 * uSnow);
+    sky *= 1.0 + (0.5 - cloud) * (0.065 + 0.10 * uCloudiness);
+    land = mix(land, land * vec3(0.48, 0.65, 0.78) + vec3(0.10, 0.12, 0.14) * luminanceOf(land), overcast);
 
-    // 사진 속 하늘·구름도 노을·흐림·야간 색온도에 자연스럽게 동조시킨다.
-    float photoSkyMask = 1.0 - terrainMask;
-    if (uSunsetMix > 0.01) {
-      vec3 warmCloud = photo * mix(vec3(1.14, 0.82, 0.68), vec3(0.86, 0.72, 0.88), clamp(v * 1.2, 0.0, 1.0));
-      vec3 duskMtn = photo * vec3(0.82, 0.70, 0.88) + vec3(0.09, 0.045, 0.08);
-      vec3 sunsetPhoto = mix(duskMtn, warmCloud, photoSkyMask);
-      photo = mix(photo, sunsetPhoto, uSunsetMix * 0.82);
-    }
-    if (overcast > 0.05) {
-      vec3 grayCloud = vec3(luma * 0.92 + 0.03) * vec3(0.96, 0.98, 1.0);
-      photo = mix(photo, grayCloud, photoSkyMask * overcast * 0.52);
-    }
-    // 비·안개 시 산자락 운무
-    float mist = max(uRain * 0.58, max(uSnow * 0.44, smoothstep(0.62, 1.0, uCloudiness) * 0.28));
-    photo = mix(photo, dynHoriz, (0.05 + 0.38 * mist) * (1.0 - smoothstep(0.01, 0.16 + 0.18 * mist, v)));
-    // 야간에도 은은한 달빛으로 다이센 실루엣과 설산 능선이 보이게 유지한다.
-    if (nightMix > 0.01) {
-      vec3 moonlit = vec3(luma) * vec3(0.17, 0.23, 0.35) + photo * vec3(0.07, 0.10, 0.16);
-      photo = mix(photo, moonlit, nightMix * (0.92 - 0.16 * uSnowLine * slopeMask));
-    }
+    // 산 뒤의 낮은 빛은 살구색, 높은 구름 그늘은 남보라색으로 남긴다.
+    float lateral = (u - 0.615) * 5.5;
+    float glow = exp(-lateral * lateral) * (1.0 - smoothstep(0.25, 0.67, v));
+    vec3 twilight = mix(vec3(1.00, 0.43, 0.19), vec3(0.42, 0.21, 0.30), smoothstep(0.22, 0.56, v));
+    twilight = mix(twilight, vec3(0.085, 0.115, 0.245), smoothstep(0.49, 0.9, v));
+    twilight *= 0.22 + 1.25 * lum + 0.12 * (1.0 - cloud);
+    twilight += vec3(0.54, 0.24, 0.065) * glow * (0.3 + lum);
+    sky = mix(sky, twilight, uSunsetMix);
+    vec3 duskLand = land * vec3(0.61, 0.32, 0.34) + vec3(0.046, 0.018, 0.045) * smoothstep(0.03, 0.32, v);
+    land = mix(land, duskLand + vec3(0.14, 0.051, 0.022) * glow * smoothstep(0.10, 0.37, v), uSunsetMix);
 
-    vec3 background = mix(sky, photo, heightBlend * sideBlend * imageReady);
-    if (graphicsLevel == 0) return background;
+    // 비와 안개가 짙어질수록 가까운 숲보다 먼 산의 대비를 먼저 낮춘다.
+    float ridgeFog = smoothstep(0.08, 0.19, v) * (1.0 - smoothstep(0.21, 0.43, v));
+    float mist = (0.07 * overcast + 0.33 * uRain + 0.17 * uSnow)
+      * ridgeFog * (0.30 + 0.50 * veil + 0.20 * cloud);
+    vec3 air = mix(vec3(0.30, 0.36, 0.42), vec3(0.59, 0.67, 0.76), uSnow);
+    land = mix(land, air, mist + 0.044 * uRain);
+    vec3 viewColor = mix(land, sky, skyMask);
+    if (graphicsLevel == 2 && max(uRain, uSnow) > 0.01) {
+      // 산허리를 가로지르는 빗발과 눈보라는 바람을 따라 흐른다. 수면에도 같은 결이 비친다.
+      vec2 sheetUV = vec2(6.4 * u + v * 0.52, 0.57 * v) + vec2(-0.022, 0.008) * windTime;
+      float sheet = texture2D(cloudMask, sheetUV + 0.025 * veil).r;
+      float density = (0.14 * uRain + 0.09 * uSnow) * (0.24 + 0.76 * sheet);
+      viewColor = mix(viewColor, air, density * (1.0 - smoothstep(0.18, 0.65, v)));
+    }
+    float fog = (0.33 + 0.41 * smoothstep(0.07, 0.21, v) + 0.13 * mix(veil, cloud, high)) * uFog;
+    viewColor = mix(viewColor, vec3(0.48, 0.55, 0.60), fog);
 
-    // 로비 창에 들어오는 낮은 하늘까지 표시하되 정상 주변은 비워 둔다.
-    vec2 cloudUV = vec2(atan(ray.z, ray.x) / 6.2831853 * 1.6 + 0.2, elevation * 1.4 + 0.2);
-    cloudUV.x -= atmosphereTime * 0.0028 * uWind;
-    float clouds = texture2D(cloudMask, cloudUV).r;
-    if (graphicsLevel == 2) {
-      clouds = clouds * 0.7 + texture2D(cloudMask, cloudUV * 1.7 + vec2(0.31,0.17)).r * 0.3;
-    }
-    float offset = (u - ${DAISEN_VIEW.centerU}) / 0.17;
-    float ridge = 0.18 + 0.23 * exp(-offset*offset);
-    float skyMask = smoothstep(0.24, 0.54, luma) * photoSkyMask;
-    float cloudDensity = 0.16 + 0.34 * uCloudiness + 0.16 * max(uRain, uSnow);
-    float cloudAlpha = clouds * cloudDensity * smoothstep(ridge, ridge + 0.13, v) * skyMask;
-    vec3 cloudColor = mix(dynHoriz * 0.96, dynZenith * 1.18, smoothstep(0.0, 0.65, clouds));
-    if (uSunsetMix > 0.01) {
-      cloudColor = mix(cloudColor, vec3(0.98, 0.62, 0.44), uSunsetMix * (1.0 - smoothstep(0.15, 0.65, v)) * 0.65 * (1.0 - nightMix));
-    }
-    return mix(background, cloudColor, clamp(cloudAlpha, 0.0, 0.78));
+    // 한밤에는 하늘과 설산의 밝기를 함께 낮추되, 산의 윤곽은 남긴다.
+    vec3 night = vec3(0.041, 0.079, 0.16) * luminanceOf(viewColor)
+      * (1.0 - 0.64 * high) + vec3(0.002, 0.005, 0.012);
+    return mix(night, viewColor, light);
   }
 `;
 
@@ -329,7 +330,220 @@ export function createGrassTuftGeometry(THREE_NS = THREE) {
   return geo;
 }
 
-export function createDaisenLandscape({ scene, camera, zEnd, mobile, graphicsLevel }) {
+// 빗줄기와 수면 셰이더가 같은 지면 좌표와 시계를 사용한다.
+// 각 칸의 낙하지점은 매회 달라지고, 직전의 물결이 사라진 뒤에 다음 방울이 도착한다.
+const rainGrid = { cellsPerMeter: 2.5, columns: 60, rows: 110, firstColumn: 18 };
+const rainEventGLSL = `
+  const float rainScale = ${rainGrid.cellsPerMeter.toFixed(1)};
+  const float splashDuration = 0.15;
+  struct RainEvent {
+    vec2 center;
+    float age;
+    float interval;
+    float mass;
+  };
+  RainEvent rainEvent(vec2 cell, float time, bool airborne) {
+    vec3 h = fract(cell.xyx * vec3(0.1031, 0.1030, 0.0973));
+    h += dot(h, h.yzx + 33.33);
+    vec3 seed = fract((h.xxy + h.yzz) * h.zyx);
+    float interval = 1.78 + 0.96 * seed.x;
+    float cycle = time / interval + seed.z;
+    float age = fract(cycle) * interval;
+    float index = floor(cycle) + (airborne && age >= splashDuration ? 1.0 : 0.0);
+    vec2 jitter = fract(seed.yz + index * vec2(0.61803, 0.41421)) - 0.5;
+    vec2 center = (cell + 0.5 + jitter * 0.43) / rainScale;
+    return RainEvent(center, age, interval, fract(seed.x + seed.y + index * 0.75488));
+  }
+
+  float rainAmount(float mass, float intensity) {
+    // 약한 비에는 작은 방울이 드물게 떨어진다.
+    return smoothstep(0.0, 0.36, intensity) * (1.0 - smoothstep(intensity, intensity + 0.23, mass));
+  }
+
+  float rainExposure(vec2 ground) {
+    // 로비 남쪽으로 비스듬히 흘러가는 빗줄기도 실내를 가로지르지 않게 한다.
+    float eave = ground.y > -0.55 ? 9.78 : 7.7;
+    return smoothstep(eave, eave + 0.48, ground.x);
+  }
+`;
+
+const rainVertex = `
+  ${rainEventGLSL}
+  attribute vec2 gridCell;
+  uniform float time, uWind, intensity;
+  uniform vec2 poolBounds;
+  varying vec2 coord;
+  varying float alpha;
+  varying float spray;
+  void main() {
+    // 관람객이 이동해도 보이는 지점은 고정하고 시야 밖의 행만 반대편으로 옮긴다.
+    float first = floor(cameraPosition.z * rainScale) - ${rainGrid.rows / 2}.0;
+    vec2 cell = vec2(gridCell.x, first + mod(gridCell.y - first, ${rainGrid.rows}.0));
+    RainEvent hit = rainEvent(cell, time, true);
+    bool splash = hit.age < splashDuration;
+
+    float size = 0.52 + 0.48 * hit.mass;
+    float gust = 0.78 + 0.20 * sin(1.65 * time + hit.center.x * 0.42 + hit.center.y * 0.16)
+      + 0.12 * sin(0.81 * time - hit.center.y * 0.47);
+    vec2 drift = vec2(-0.66, 1.44) * uWind * gust;
+    float speed = 5.5 + 4.0 * size;
+    float remaining = hit.interval - hit.age;
+    vec2 ground = hit.center;
+    float y = remaining * speed;
+    vec3 center = vec3(ground.x, 0.04, ground.y);
+    float dist = distance(cameraPosition, center);
+    float edge = 1.0 - smoothstep(16.0, 21.0, abs(ground.y - cameraPosition.z));
+    alpha = rainAmount(hit.mass, intensity) * edge * rainExposure(ground);
+    coord = uv * 2.0 - 1.0;
+    vec4 view;
+    if (splash) {
+      // 물에 닿은 직후 반동으로 튀어 오르는 작은 물방울. 포물선의 시작점은 파문의 중심이다.
+      float t = hit.age;
+      float flight = splashDuration * size;
+      float height = max(0.0, t * 4.9 * (flight - t));
+      center.y += height;
+      center.xz += drift * (0.07 * t);
+      view = viewMatrix * vec4(center, 1.0);
+      view.xy += position.xy * vec2(0.029 + 0.35 * t, 0.047) * size;
+      alpha *= (1.0 - smoothstep(0.3 * flight, flight, t)) * (1.0 - smoothstep(7.0, 17.0, dist));
+      if (ground.x > 27.0 || ground.y < poolBounds.x || ground.y > poolBounds.y) alpha = 0.0;
+      spray = 1.0;
+    } else {
+      // 노출 시간에 비례해 궤적을 늘이고, 아래 끝이 물에 닿으면 그 자리에서 끊는다.
+      vec3 velocity = vec3(drift.x, -speed, drift.y);
+      center -= velocity * remaining;
+      dist = distance(cameraPosition, center);
+      float width = max(0.012 * size + 0.005, 0.0034 * dist);
+      float exposure = 0.012 + 0.017 * size;
+      view = viewMatrix * vec4(center - velocity * (uv.y * exposure), 1.0);
+      view.x += position.x * width;
+      alpha *= (1.0 - smoothstep(10.6, 12.2, y)) * sqrt(0.016 / width)
+        * (1.0 - 0.63 * smoothstep(6.0, 29.0, dist)) * size;
+      spray = 0.0;
+    }
+    gl_Position = projectionMatrix * view;
+  }
+`;
+
+const rainFragment = `
+  uniform float uDaylight;
+  varying vec2 coord;
+  varying float alpha;
+  varying float spray;
+  void main() {
+    vec2 p = coord;
+    float streak = (1.0 - smoothstep(0.0, 0.98, abs(p.x))) * (1.0 - p.y * p.y) * (0.86 - 0.13 * p.y);
+    float shape = mix(streak, 1.0 - smoothstep(0.0, 0.78, dot(p,p)), spray);
+    vec3 light = mix(vec3(0.38, 0.49, 0.67), vec3(0.84, 0.92, 1.0), smoothstep(0.0, 0.6, uDaylight));
+    gl_FragColor = vec4(light, shape * alpha * (0.62 + 0.16 * spray));
+  }
+`;
+
+const snowGustRate = 0.83;
+const snowVertex = `
+  attribute vec4 seed;
+  uniform float time, windTime, uWind, intensity;
+  varying vec2 coord;
+  varying float alpha, softness, tilt;
+  void main() {
+    // 큰 눈송이는 더 빠르게 내려오고, 작은 입자는 바람에 민감하게 반응한다.
+    float mass = seed.w * seed.w;
+    float phase = seed.z * 62.83;
+    float speed = 0.38 + 0.58 * mass + 0.27 * fract(seed.x * 19.7);
+    float cycle = seed.y - time * speed / 14.0;
+    float fallHeight = fract(cycle) * 14.0;
+    float y = fallHeight;
+    float depth = fract(seed.x + floor(cycle) * 0.61803);
+    // 처마 아래로 불어오는 근경의 눈송이도 유리 바깥에만 머문다.
+    float x = 9.55 + 26.15 * mix(depth, depth * depth, 0.57);
+    float z = 48.0 * seed.z + (0.34 - 0.17 * mass) * windTime;
+    // 주변 눈송이가 같은 바람을 타면서도 각자 회전하고 나선형으로 떠내려가게 한다.
+    float gust = ${snowGustRate} * windTime + 0.37 * x + 0.21 * y;
+    float eddy = 0.49 * windTime + 0.61 * y + 0.26 * z;
+    float flutter = (1.48 + 1.32 * seed.y) * time + phase + 0.5 * sin(eddy);
+    float drift = (0.92 - 0.36 * mass) * sqrt(uWind);
+    x += drift * (0.47 * cos(eddy) + 0.19 * sin(flutter));
+    z += drift * (0.58 * sin(gust) + 0.32 * cos(eddy + gust) + 0.17 * cos(flutter));
+    y += 0.14 * sin(eddy + 0.4 * gust) + 0.049 * cos(flutter * 1.3);
+    float offset = mod(z - cameraPosition.z + 24.0, 48.0) - 24.0;
+    vec3 center = vec3(x, y + 0.04, cameraPosition.z + offset);
+    vec4 view = viewMatrix * vec4(center, 1.0);
+    float dist = length(view.xyz);
+    float near = 1.0 - smoothstep(3.2, 9.0, dist);
+    float fade = smoothstep(0.0, 0.16, min(fallHeight, y)) * (1.0 - smoothstep(11.8, 13.6, y))
+      * (1.0 - smoothstep(19.0, 24.0, abs(offset)));
+    float flake = 0.017 + 0.055 * mass;
+    float width = max(0.0048 * dist, flake + 0.053 * near);
+    softness = clamp(near + 0.68 * smoothstep(12.0, 32.0, dist), 0.0, 1.0);
+    float spin = flutter * 1.15 + seed.y * 31.0;
+    tilt = abs(sin(spin));
+    float angle = spin * 0.65 + 0.48 * sin(eddy);
+    vec2 sprite = position.xy * vec2(1.0, 0.66 + 0.34 * tilt);
+    view.xy += mat2(cos(angle), sin(angle), -sin(angle), cos(angle)) * sprite * width;
+    coord = uv * 2.0 - 1.0;
+    float count = 1.0 - smoothstep(intensity, intensity + 0.26, fract(seed.y * 61.3));
+    float visibility = (1.0 - 0.48 * smoothstep(10.0, 35.0, dist)) * sqrt(flake / width);
+    alpha = fade * count * visibility * (0.68 + 0.26 * tilt) * smoothstep(0.0, 0.53, intensity);
+    gl_Position = projectionMatrix * view;
+  }
+`;
+
+const snowFragment = `
+  uniform float uDaylight;
+  varying vec2 coord;
+  varying float alpha, softness, tilt;
+  void main() {
+    // 뭉친 결정의 비대칭 윤곽은 초점이 맞는 거리에서만 보인다.
+    vec2 p = coord;
+    float r2 = dot(p, p);
+    float lobes = min(dot(p - vec2(0.33, 0.17), p - vec2(0.33, 0.17)),
+                      dot(p + vec2(0.27, 0.24), p + vec2(0.27, 0.24)));
+    float body = 1.0 - smoothstep(0.03, 0.59, min(r2, 2.3 * lobes));
+    float shape = mix(body, 1.0 - smoothstep(0.0, 1.0, r2), softness);
+    vec3 light = mix(vec3(0.52, 0.64, 0.81), vec3(0.95, 0.975, 1.0), smoothstep(0.0, 0.6, uDaylight));
+    gl_FragColor = vec4(light * (0.92 + 0.08 * tilt), shape * alpha);
+  }
+`;
+
+// 강수 강도 전환 때 비와 눈의 수명은 각각 유지한다. 맑은 날에는 둘 다 그리지 않는다.
+function addPrecipitation(group, shared, isSnow, mobile, poolBounds) {
+  const geometry = new THREE.PlaneGeometry(1, 1);
+  const random = randomSource(isSnow ? 20261231 : 20260715);
+  const { columns, rows, firstColumn } = rainGrid;
+  const count = isSnow ? (mobile ? 2850 : 5450) : columns * rows;
+  if (isSnow) {
+    const seeds = Float32Array.from({ length: count * 4 }, random);
+    geometry.setAttribute('seed', new THREE.InstancedBufferAttribute(seeds, 4));
+  } else {
+    // 보통 화질에서도 전체 수면 위에 고르게 비가 오도록 칸의 순서만 섞는다.
+    const cells = Array.from({ length: count }, (_, i) => i);
+    for (let i = count - 1; i > 0; i--) {
+      const j = Math.floor(random() * (i + 1));
+      [cells[i], cells[j]] = [cells[j], cells[i]];
+    }
+    const grid = new THREE.InstancedBufferAttribute(new Float32Array(count * 2), 2);
+    cells.forEach((cell, i) => grid.setXY(i, firstColumn + cell % columns, Math.floor(cell / columns)));
+    geometry.setAttribute('gridCell', grid);
+  }
+  const material = new THREE.ShaderMaterial({
+    uniforms: {
+      time: shared.atmosphereTime, windTime: shared.windTime, uWind: shared.uWind,
+      uDaylight: shared.uDaylight, intensity: isSnow ? shared.uSnow : shared.uRain,
+      poolBounds: { value: poolBounds },
+    },
+    transparent: true, depthWrite: false, toneMapped: false,
+    vertexShader: isSnow ? snowVertex : rainVertex,
+    fragmentShader: isSnow ? snowFragment : rainFragment,
+  });
+  const layer = new THREE.InstancedMesh(geometry, material, count);
+  layer.name = isSnow ? 'daisen-snow' : 'daisen-rain';
+  layer.frustumCulled = false;
+  layer.renderOrder = -1;
+  group.add(layer);
+  return layer;
+}
+
+export function createDaisenLandscape({ scene, camera, zEnd, mobile, graphicsLevel, sandMaterial }) {
   const group = new THREE.Group(); group.name = 'daisen-landscape'; scene.add(group);
   const placeholder = new THREE.DataTexture(new Uint8Array([185, 200, 208, 255]), 1, 1);
   placeholder.colorSpace = THREE.SRGBColorSpace; placeholder.needsUpdate = true;
@@ -337,8 +551,9 @@ export function createDaisenLandscape({ scene, camera, zEnd, mobile, graphicsLev
     graphicsLevel, backdrop: { value: placeholder }, imageReady: { value: 0 },
     span: { value: DAISEN_VIEW.horizontalAngle },
     verticalScale: { value: DAISEN_VIEW.horizontalAngle * DAISEN_VIEW.cropHeight / DAISEN_VIEW.imageAspect },
-    horizonColor: { value: new THREE.Color(0xc2cdd3) }, skyColor: { value: new THREE.Color(0xcfdbe5) },
-    cloudMask: { value: cloudTexture(mobile) }, atmosphereTime: { value: 0 },
+    horizonColor: { value: new THREE.Color(0xc2cdd3) },
+    cloudMask: { value: cloudTexture(mobile) }, atmosphereTime: { value: 0 }, windTime: { value: 0 },
+    uFog: { value: 0 }, fieldLight: { value: new THREE.Color() },
     uSnowLine: { value: 0 }, uAutumnMix: { value: 0 }, uSpringMix: { value: 0 }, uFrostMix: { value: 0 },
     uDaylight: { value: 1 }, uSunsetMix: { value: 0 }, uCloudiness: { value: 0.28 },
     uRain: { value: 0 }, uSnow: { value: 0 }, uWind: { value: 1 },
@@ -373,42 +588,48 @@ export function createDaisenLandscape({ scene, camera, zEnd, mobile, graphicsLev
     vertexShader: `varying vec3 worldPoint;
       void main() { vec4 world = modelMatrix * vec4(position,1.0); worldPoint = world.xyz;
         gl_Position = projectionMatrix * viewMatrix * world; }`,
-    fragmentShader: `varying vec3 worldPoint; uniform float time; ${landscapeGLSL}
-      vec2 rainRippleGrad(vec2 p, float t, float scale) {
-        vec2 cell = floor(p * scale);
-        vec2 local = fract(p * scale) - 0.5;
-        float h = fract(sin(dot(cell, vec2(127.1, 311.7))) * 43758.5453);
-        vec2 center = (vec2(fract(h * 13.7), fract(h * 29.3)) - 0.5) * 0.44;
-        vec2 d = local - center;
-        float dist = length(d) + 1e-4;
-        float life = fract(t * 1.15 + h);
-        float radius = life * 0.45;
-        float env = exp(-abs(dist - radius) * 28.0) * (1.0 - life) * smoothstep(0.0, 0.08, life);
-        float wave = cos((dist - radius) * 62.0) * env;
-        return (d / dist) * wave;
+    fragmentShader: `varying vec3 worldPoint; uniform float time; uniform float uWind; ${landscapeGLSL}
+      ${rainEventGLSL}
+      vec2 rainRippleGrad(vec2 point, float t, float scale) {
+        vec2 cell = floor(point * scale);
+        RainEvent hit = rainEvent(cell, t, false);
+        vec2 d = point * scale - hit.center * rainScale;
+        float dist = length(d);
+        // 물방울 무게에 따른 파두와 잔물결. 수면이 잔잔해지기 전에 칸의 경계를 넘지 않는다.
+        float age = min(hit.age / (0.74 + 0.28 * hit.mass), 1.0);
+        float front = dist - 0.28 * age * (1.32 - 0.32 * age);
+        float envelope = smoothstep(0.0, 0.05, age) * (1.0 - smoothstep(0.28, 1.0, age));
+        float width = 0.013 + 0.38 * fwidth(dist) + 0.009 * age;
+        vec3 phase = (front + vec3(0.0, 0.066, 0.127)) / width;
+        vec3 waves = phase * exp(-0.5 * phase * phase);
+        float ring = dot(waves, vec3(1.0, 0.59, 0.32)) * (0.032 / width);
+        float amount = rainAmount(hit.mass, uRain) * (0.58 + 0.55 * hit.mass);
+        return d / max(dist, 0.001) * ring * envelope * amount;
       }
       void main() {
-        // 수면과 하늘이 같은 작은 노이즈 타일을 공유한다. 먼 잔물결은 줄여 깜박임을 막는다.
         float wind = 0.0;
+        vec2 rainGrad = vec2(0.0);
         vec3 normal = vec3(0.0,1.0,0.0);
         if (graphicsLevel > 0) {
           float camDist = distance(worldPoint, cameraPosition);
-          vec2 uv = worldPoint.xz * vec2(0.24,0.067);
-          wind = texture2D(cloudMask, uv+vec2(time*0.028*uWind,0.0)).r - 0.5;
+          vec2 uv = worldPoint.xz * vec2(0.19, 0.065);
+          wind = texture2D(cloudMask, uv + vec2(windTime * 0.023, 0.0)).r - 0.5;
           float crossWave = 0.0;
-          if (graphicsLevel == 2) crossWave = texture2D(cloudMask,uv*1.87+vec2(-time*0.034*uWind,time*0.015*uWind)).r - 0.5;
-          float ripple = (1.0 - 0.72*smoothstep(12.0,36.0,camDist)) * (0.65 + 0.55 * uWind);
-          vec2 rainGrad = vec2(0.0);
-          if (uRain > 0.03) {
-            float rainFade = uRain * (1.0 - smoothstep(8.0, 28.0, camDist));
-            rainGrad = rainRippleGrad(worldPoint.xz, time, 1.55) * rainFade * 0.055;
+          if (graphicsLevel == 2) crossWave = texture2D(cloudMask,uv * 2.13 + vec2(-0.039, 0.019) * windTime).r - 0.5;
+          float ripple = (1.0 - 0.78 * smoothstep(6.0, 26.0, camDist)) * (0.35 + 0.65 * uWind);
+          if (uRain > 0.01) {
+            float fade = rainExposure(worldPoint.xz) * (1.0 - smoothstep(0.020, 0.12, length(fwidth(worldPoint.xz))));
+            rainGrad = rainRippleGrad(worldPoint.xz, time, rainScale) * fade;
             if (graphicsLevel == 2) {
-              rainGrad += rainRippleGrad(worldPoint.xz + vec2(0.37, 0.61), time * 1.13 + 0.4, 2.25) * rainFade * 0.042;
+              rainGrad += rainRippleGrad(worldPoint.xz + vec2(0.37, 0.61), time * 1.18, 3.65) * fade * 0.82;
+              // 미세한 빗방울은 개별 고리 대신 수면 결을 흐트러뜨린다.
+              float spray = texture2D(cloudMask, worldPoint.xz * 1.13 + vec2(-0.27, 0.42) * time).r;
+              rainGrad += vec2(spray - 0.5, crossWave) * uRain * 0.27;
             }
           }
-          normal = normalize(vec3(
-            (0.004*sin(worldPoint.x*4.1 + time*0.6*uWind) + 0.024*wind + 0.012*crossWave)*ripple + rainGrad.x,
-            1.0, 0.012*crossWave*ripple + rainGrad.y));
+          vec2 slope = vec2(0.011 * wind + 0.006 * crossWave, 0.004 * wind - 0.008 * crossWave);
+          slope = slope * ripple + rainGrad * 0.047;
+          normal = normalize(vec3(slope.x, 1.0, slope.y));
         }
         vec3 incident = normalize(worldPoint - cameraPosition);
         vec3 reflected = reflect(incident, normal);
@@ -420,14 +641,16 @@ export function createDaisenLandscape({ scene, camera, zEnd, mobile, graphicsLev
         float edge = min(min(worldPoint.x - westEdge, 27.05 - worldPoint.x), cornerGap);
         float shade = 0.52 + 0.48 * smoothstep(0.0, 0.85, edge);
         // 어두운 현무암 수반 바닥이 다이센 산의 반영(逆さ大山)을 선명하게 띄운다.
-        vec3 baseWater = mix(vec3(0.018,0.044,0.052),vec3(0.048,0.092,0.095),0.5+wind);
-        baseWater *= mix(0.35, 1.0, smoothstep(0.0, 0.45, uDaylight));
+        vec3 baseWater = mix(vec3(0.014,0.032,0.043),vec3(0.033,0.063,0.073),0.5+wind);
+        baseWater = mix(baseWater, vec3(0.068, 0.032, 0.048), uSunsetMix);
+        baseWater *= mix(0.16, 1.0, smoothstep(0.0, 0.45, uDaylight));
         float glintStrength = (1.0 - 0.82 * uCloudiness) * (1.0 - 0.9 * max(uRain, uSnow)) * smoothstep(0.12, 0.6, uDaylight);
         float sunGlint = graphicsLevel > 0
           ? pow(max(dot(reflected, normalize(vec3(0.54, 0.68, 0.34))), 0.0), 56.0) * 0.24 * glintStrength
           : 0.0;
         vec3 glintColor = mix(vec3(1.0, 0.96, 0.88), vec3(1.0, 0.68, 0.45), uSunsetMix);
-        vec3 color = mix(baseWater, reflection, fresnel) * shade + glintColor * sunGlint * shade;
+        float ringLight = dot(rainGrad, vec2(0.77, 0.44)) + 0.39 * length(rainGrad);
+        vec3 color = mix(baseWater, reflection, fresnel) * (1.0 + ringLight) * shade + glintColor * sunGlint * shade;
         gl_FragColor = vec4(color, 1.0);
         #include <colorspace_fragment>
       }`,
@@ -443,6 +666,34 @@ export function createDaisenLandscape({ scene, camera, zEnd, mobile, graphicsLev
 
   // 어두운 석재 연못 테두리(현무암 톤)를 건물 외곽선에 맞춰 둘러 창밖 시야를 방해하지 않게 한다.
   const curbMaterial = new THREE.MeshStandardMaterial({ color: 0x676a64, roughness: 0.82, metalness: 0.04 });
+  const snowTint = new THREE.Color(0xc0ccda);
+  const { cloudMask, uSnow, uFrostMix, fieldLight, uRain } = shared;
+  finishSurface(curbMaterial, 'daisen-curb', `
+    // 돌 윗면에 소복이 남은 눈. 물과 맞닿은 옆면과 처마 안쪽에는 적게 쌓인다.
+    float cover = smoothstep(0.12, 0.87, uFrostMix) * (0.54 + 0.46 * uSnow);
+    if (cover > 0.001) {
+      float drift = texture2D(cloudMask, p.xz * 0.48).r;
+      float rim = smoothstep(0.087 - 0.028 * drift, 0.124, p.y);
+      float exposed = smoothstep(8.65, 10.22, p.x);
+      vec3 snow = vec3(0.67, 0.76, 0.88) * fieldLight * (0.87 + 0.13 * drift);
+      outgoingLight = mix(outgoingLight, snow, rim * cover * exposed);
+    }
+  `, { cloudMask, uSnow, uFrostMix, fieldLight }, `
+    uniform sampler2D cloudMask;
+    uniform float uSnow, uFrostMix;
+    uniform vec3 fieldLight;
+  `);
+  if (sandMaterial) finishSurface(sandMaterial, 'daisen-sand', `
+    float weather = max(uRain, uFrostMix);
+    if (weather > 0.001) {
+      float coarse = texture2D(cloudMask, p.xz * 0.058).r;
+      float grain = texture2D(cloudMask, p.xz * 0.63).r;
+      outgoingLight *= 1.0 + (0.72 * coarse + 0.28 * grain - 0.5) * weather * (0.25 + 0.52 * uRain);
+    }
+  `, { cloudMask, uFrostMix, uRain }, `
+    uniform sampler2D cloudMask;
+    uniform float uFrostMix, uRain;
+  `);
   // 동쪽 외곽 테두리
   const eastCurb = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.17, poolLength + 0.9), curbMaterial);
   eastCurb.position.set(27.45, 0.04, poolCenterZ); group.add(eastCurb);
@@ -494,14 +745,15 @@ export function createDaisenLandscape({ scene, camera, zEnd, mobile, graphicsLev
   landMaterial.customProgramCacheKey = () => 'daisen-meadow-bank-v3';
   landMaterial.onBeforeCompile = shader => {
     shader.uniforms.cloudMask = shared.cloudMask;
-    shader.uniforms.atmosphereTime = shared.atmosphereTime;
+    shader.uniforms.windTime = shared.windTime;
     shader.uniforms.graphicsLevel = shared.graphicsLevel;
     shader.uniforms.horizonColor = shared.horizonColor;
     shader.uniforms.uAutumnMix = shared.uAutumnMix;
     shader.uniforms.uSpringMix = shared.uSpringMix;
     shader.uniforms.uFrostMix = shared.uFrostMix;
-    shader.uniforms.uWind = shared.uWind;
     shader.uniforms.uDaylight = shared.uDaylight;
+    shader.uniforms.uFog = shared.uFog;
+    shader.uniforms.fieldLight = shared.fieldLight;
     shader.uniforms.uSunsetMix = shared.uSunsetMix;
     shader.vertexShader = 'varying vec3 vMeadowWorld;\n' + shader.vertexShader.replace(
       '#include <project_vertex>',
@@ -511,13 +763,14 @@ export function createDaisenLandscape({ scene, camera, zEnd, mobile, graphicsLev
     shader.fragmentShader = `
       varying vec3 vMeadowWorld;
       uniform sampler2D cloudMask;
-      uniform float atmosphereTime;
+      uniform float windTime;
       uniform int graphicsLevel;
       uniform vec3 horizonColor;
       uniform float uAutumnMix;
       uniform float uSpringMix;
       uniform float uFrostMix;
-      uniform float uWind;
+      uniform vec3 fieldLight;
+      uniform float uFog;
       uniform float uDaylight;
       uniform float uSunsetMix;
     ` + shader.fragmentShader
@@ -527,10 +780,10 @@ export function createDaisenLandscape({ scene, camera, zEnd, mobile, graphicsLev
           float lG = dot(diffuseColor.rgb, vec3(0.25, 0.62, 0.13));
           // 봄 연두빛 · 가을 황금 들판 · 겨울 서리·설원 색조 변환
           vec3 springField = diffuseColor.rgb * vec3(1.10, 1.18, 0.85);
-          vec3 autumnField = vec3(0.62, 0.46, 0.15) * (0.55 + 1.15 * lG);
-          float snowDrift = smoothstep(0.32, 0.72,
-            0.5 + 0.3 * sin(vMeadowWorld.x * 0.14 + vMeadowWorld.z * 0.09) + 0.25 * uFrostMix);
-          vec3 winterField = mix(vec3(0.42, 0.38, 0.26) * (0.6 + lG), vec3(0.86, 0.89, 0.94), smoothstep(0.35, 0.92, uFrostMix) * snowDrift);
+          vec3 autumnField = vec3(0.50, 0.29, 0.055) * (0.19 + 2.35 * lG);
+          float snowDrift = texture2D(cloudMask, vMeadowWorld.xz * vec2(0.013, 0.009)).r;
+          vec3 winterField = mix(vec3(0.29, 0.24, 0.17) * (0.45 + lG),
+            vec3(0.68, 0.77, 0.87) * (0.60 + 0.22 * snowDrift + 1.85 * lG), smoothstep(0.18, 0.87, uFrostMix));
           diffuseColor.rgb = mix(diffuseColor.rgb, springField, uSpringMix * 0.75);
           diffuseColor.rgb = mix(diffuseColor.rgb, autumnField, uAutumnMix * 0.88);
           diffuseColor.rgb = mix(diffuseColor.rgb, winterField, uFrostMix * 0.90);
@@ -545,7 +798,7 @@ export function createDaisenLandscape({ scene, camera, zEnd, mobile, graphicsLev
         float gust = 0.5;
         if (graphicsLevel > 0) {
           vec2 windUV = vMeadowWorld.xz * vec2(0.022, 0.015)
-            + vec2(-atmosphereTime * 0.018 * uWind, atmosphereTime * 0.007 * uWind);
+            + vec2(-0.018, 0.007) * windTime;
           gust = texture2D(cloudMask, windUV).r;
         }
         float nearFade = 1.0 - smoothstep(45.0, 150.0, distX);
@@ -566,7 +819,10 @@ export function createDaisenLandscape({ scene, camera, zEnd, mobile, graphicsLev
         float farMist = smoothstep(230.0, 473.0, distX) * 0.14;
         vec3 mistColor = mix(horizonColor * 0.46, vec3(0.55, 0.34, 0.24), uSunsetMix * 0.65)
           * mix(0.22, 1.0, smoothstep(0.0, 0.45, uDaylight));
+        float fog = (0.15 + 0.70 * smoothstep(0.0, 85.0, distX)) * uFog;
         outgoingLight = mix(outgoingLight, mistColor, farMist);
+        outgoingLight = mix(outgoingLight, vec3(0.34, 0.41, 0.47), fog) * fieldLight;
+        outgoingLight += vec3(0.008, 0.014, 0.025) * (1.0 - smoothstep(0.0, 0.5, uDaylight));
       }
       #include <opaque_fragment>`);
   };
@@ -581,6 +837,9 @@ export function createDaisenLandscape({ scene, camera, zEnd, mobile, graphicsLev
   });
   grassMaterial.onBeforeCompile = shader => {
     shader.uniforms.atmosphereTime = shared.atmosphereTime;
+    shader.uniforms.windTime = shared.windTime;
+    shader.uniforms.fieldLight = shared.fieldLight;
+    shader.uniforms.uFog = shared.uFog;
     shader.uniforms.uWind = shared.uWind;
     shader.uniforms.uAutumnMix = shared.uAutumnMix;
     shader.uniforms.uSpringMix = shared.uSpringMix;
@@ -588,6 +847,7 @@ export function createDaisenLandscape({ scene, camera, zEnd, mobile, graphicsLev
     shader.uniforms.uDaylight = shared.uDaylight;
     shader.vertexShader = `
       uniform float atmosphereTime;
+      uniform float windTime;
       uniform float uWind;
       attribute float bladeTip;
       varying float vBladeTip;
@@ -599,18 +859,20 @@ export function createDaisenLandscape({ scene, camera, zEnd, mobile, graphicsLev
       vBladeTip = tip;
       float phase = clumpPos.x * 0.41 + clumpPos.z * 0.23;
       float gust = 0.5
-        + 0.32 * sin(clumpPos.x * 0.13 - atmosphereTime * 0.92 * uWind + clumpPos.z * 0.08)
-        + 0.18 * cos(clumpPos.z * 0.17 + atmosphereTime * 0.64 * uWind - clumpPos.x * 0.06);
+        + 0.32 * sin(clumpPos.x * 0.13 - windTime * 0.92 + clumpPos.z * 0.08)
+        + 0.18 * cos(clumpPos.z * 0.17 + windTime * 0.64 - clumpPos.x * 0.06);
       vBladeGust = gust;
       float bend = tip * tip;
       float sway = (0.042 + 0.078 * gust) * uWind * bend;
-      transformed.x += (sin(atmosphereTime * (1.35 + 0.35 * uWind) + phase) * 0.65 + 0.55 * gust) * sway;
-      transformed.z += cos(atmosphereTime * (1.05 + 0.25 * uWind) + phase * 0.85) * 0.45 * sway;
+      transformed.x += (sin(atmosphereTime * 1.35 + windTime * 0.35 + phase) * 0.65 + 0.55 * gust) * sway;
+      transformed.z += cos(atmosphereTime * 1.05 + windTime * 0.25 + phase * 0.85) * 0.45 * sway;
       transformed.y -= sway * 0.22 * bend;
     `);
     shader.fragmentShader = `
       varying float vBladeTip;
       varying float vBladeGust;
+      uniform vec3 fieldLight;
+      uniform float uFog;
       uniform float uAutumnMix;
       uniform float uSpringMix;
       uniform float uFrostMix;
@@ -621,7 +883,7 @@ export function createDaisenLandscape({ scene, camera, zEnd, mobile, graphicsLev
         {
           float bLuma = dot(diffuseColor.rgb, vec3(0.25, 0.62, 0.13));
           vec3 springLeaf = diffuseColor.rgb * vec3(1.12, 1.20, 0.84);
-          vec3 autumnReed = mix(vec3(0.54, 0.39, 0.14), vec3(0.78, 0.64, 0.28), vBladeTip) * (0.58 + 1.05 * bLuma);
+          vec3 autumnReed = mix(vec3(0.24, 0.12, 0.03), vec3(0.52, 0.34, 0.11), vBladeTip) * (0.32 + bLuma);
           vec3 winterReed = mix(vec3(0.42, 0.38, 0.27) * (0.65 + bLuma), vec3(0.90, 0.93, 0.97),
             smoothstep(0.25, 0.95, vBladeTip * 0.7 + uFrostMix * 0.55));
           diffuseColor.rgb = mix(diffuseColor.rgb, springLeaf, uSpringMix * 0.75);
@@ -643,6 +905,8 @@ export function createDaisenLandscape({ scene, camera, zEnd, mobile, graphicsLev
           vec3 tipGlow = mix(vec3(0.055, 0.068, 0.016), vec3(0.075, 0.056, 0.020), uAutumnMix);
           tipGlow = mix(tipGlow, vec3(0.060, 0.068, 0.080), uFrostMix);
           outgoingLight += tipGlow * (vBladeTip * vBladeTip) * (0.45 + 0.85 * vBladeGust) * smoothstep(0.05, 0.5, uDaylight);
+          outgoingLight = mix(outgoingLight, vec3(0.34, 0.41, 0.47), 0.15 * uFog) * fieldLight;
+          outgoingLight += vec3(0.008, 0.014, 0.025) * (1.0 - smoothstep(0.0, 0.5, uDaylight));
         }
         #include <opaque_fragment>
       `);
@@ -681,108 +945,16 @@ export function createDaisenLandscape({ scene, camera, zEnd, mobile, graphicsLev
   // 첫 프레임이 낮음이더라도 나중에 보이는 전체 풀밭을 기준으로 시야를 판정한다.
   grass.computeBoundingSphere();
 
-  // 비·눈 파티클: 창밖 수반 위 공간에서만 GPU로 순환 낙하하며, 맑은 날·저사양에서는 아예 그리지 않는다.
-  const dropCount = mobile ? 220 : 460;
-  const dropGeo = new THREE.PlaneGeometry(1, 1);
-  const seeds = new Float32Array(dropCount * 3);
-  const dropRand = randomSource(20261231);
-  for (let i = 0; i < dropCount; i++) {
-    seeds[i * 3] = dropRand();
-    seeds[i * 3 + 1] = dropRand();
-    seeds[i * 3 + 2] = dropRand();
-  }
-  dropGeo.setAttribute('dropSeed', new THREE.InstancedBufferAttribute(seeds, 3));
-  const precipUniforms = {
-    time: shared.atmosphereTime,
-    uRain: shared.uRain,
-    uSnow: shared.uSnow,
-    uWind: shared.uWind,
-    uDaylight: shared.uDaylight,
-    anchorZ: { value: 7 },
-    anchorY: { value: 2.5 },
-  };
-  const precipMaterial = new THREE.ShaderMaterial({
-    uniforms: precipUniforms,
-    transparent: true,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-    toneMapped: false,
-    vertexShader: `
-      attribute vec3 dropSeed;
-      uniform float time;
-      uniform float uRain;
-      uniform float uSnow;
-      uniform float uWind;
-      uniform float anchorZ;
-      uniform float anchorY;
-      varying vec2 vUvDrop;
-      varying float vSnowMode;
-      varying float vAlpha;
-      void main() {
-        vUvDrop = uv;
-        float isSnow = step(uRain, uSnow);
-        vSnowMode = isSnow;
-        float intensity = max(uRain, uSnow);
-        float speed = mix(8.8, 1.05, isSnow) * (0.82 + 0.36 * dropSeed.z);
-        float boxH = 9.5;
-        float fall = fract(dropSeed.y - time * speed / boxH);
-        float wx = 9.0 + dropSeed.x * 16.5;
-        float wz = anchorZ + (fract(dropSeed.z * 7.13 + dropSeed.x * 3.7) - 0.5) * 26.0;
-        float wy = anchorY - 4.0 + fall * boxH;
-        if (isSnow > 0.5) {
-          wx += sin(time * 1.3 + dropSeed.x * 12.0) * 0.35 * uWind;
-          wz += cos(time * 1.1 + dropSeed.z * 15.0) * 0.45 * uWind;
-        } else {
-          wz += (1.0 - fall) * 0.42 * uWind;
-        }
-        float w = mix(0.014, 0.038 + 0.022 * dropSeed.z, isSnow);
-        float h = mix(0.38 + 0.18 * dropSeed.z, w, isSnow);
-        // 카메라를 향해 Y축 빌보드 정렬
-        vec3 toCam = cameraPosition - vec3(wx, wy, wz);
-        vec3 right = normalize(vec3(-toCam.z, 0.0, toCam.x));
-        vec3 up = normalize(vec3(0.0, 1.0, isSnow > 0.5 ? 0.0 : -0.06 * uWind));
-        vec3 worldPos = vec3(wx, wy, wz) + right * ((position.x) * w) + up * ((position.y) * h);
-        float edgeFade = smoothstep(0.0, 0.12, fall) * (1.0 - smoothstep(0.88, 1.0, fall));
-        vAlpha = intensity * edgeFade;
-        gl_Position = projectionMatrix * viewMatrix * vec4(worldPos, 1.0);
-      }
-    `,
-    fragmentShader: `
-      uniform float uDaylight;
-      varying vec2 vUvDrop;
-      varying float vSnowMode;
-      varying float vAlpha;
-      void main() {
-        if (vSnowMode > 0.5) {
-          float r = length(vUvDrop - 0.5) * 2.0;
-          float flake = 1.0 - smoothstep(0.15, 1.0, r);
-          if (flake <= 0.01) discard;
-          vec3 col = mix(vec3(0.68, 0.76, 0.88), vec3(0.96, 0.98, 1.0), smoothstep(0.0, 0.45, uDaylight));
-          gl_FragColor = vec4(col, flake * vAlpha * 0.82);
-        } else {
-          float streak = (1.0 - smoothstep(0.0, 0.5, abs(vUvDrop.x - 0.5)))
-            * sin(vUvDrop.y * 3.1415926);
-          if (streak <= 0.01) discard;
-          vec3 col = mix(vec3(0.45, 0.54, 0.66), vec3(0.76, 0.83, 0.90), smoothstep(0.0, 0.45, uDaylight));
-          gl_FragColor = vec4(col, streak * vAlpha * 0.42);
-        }
-      }
-    `,
-  });
-  const precipitation = new THREE.InstancedMesh(dropGeo, precipMaterial, dropCount);
-  precipitation.name = 'daisen-precipitation';
-  precipitation.frustumCulled = false;
-  precipitation.visible = false;
-  const idMat = new THREE.Matrix4();
-  for (let i = 0; i < dropCount; i++) precipitation.setMatrixAt(i, idMat);
-  group.add(precipitation);
-
-  // 바깥 풍경도 실내 뒤에 그려 벽에 가려진 픽셀은 깊이 검사로 건너뛴다.
+  // 불투명한 지면과 수반은 실내 뒤에, 투명한 빗줄기와 눈송이는 유리(0)보다 먼저 그린다.
   for (const mesh of group.children) mesh.renderOrder = 10;
-  precipitation.renderOrder = 11;
-
+  const precipitation = new THREE.Group();
+  precipitation.name = 'daisen-precipitation';
+  precipitation.visible = false;
+  group.add(precipitation);
+  const poolBounds = new THREE.Vector2(poolZMin, poolZMax);
+  const rain = addPrecipitation(precipitation, shared, false, mobile, poolBounds);
+  const snow = addPrecipitation(precipitation, shared, true, mobile, poolBounds);
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-  let elapsed = 0;
   new THREE.TextureLoader().load('assets/backdrop.jpg?v=wide1', photo => {
     photo.colorSpace = THREE.SRGBColorSpace;
     photo.anisotropy = mobile ? 4 : 8;
@@ -793,6 +965,10 @@ export function createDaisenLandscape({ scene, camera, zEnd, mobile, graphicsLev
   }, undefined, err => console.warn('다이센 사진 로드 실패 — 기본 하늘을 표시합니다.', err));
   return {
     group, sky, water, precipitation,
+    // 창 앞 눈송이의 좌우 변위(sin)가 가장 빨리 변할 때 바람 소리도 살짝 커진다.
+    windowGust(eyeHeight) {
+      return Math.cos(snowGustRate * shared.windTime.value + 0.37 * 10 + 0.21 * eyeHeight);
+    },
     setWeather(env) {
       if (!env) return;
       shared.uSnowLine.value = env.snowLine ?? 0;
@@ -805,25 +981,43 @@ export function createDaisenLandscape({ scene, camera, zEnd, mobile, graphicsLev
       shared.uRain.value = env.rainIntensity ?? 0;
       shared.uSnow.value = env.snowIntensity ?? 0;
       shared.uWind.value = env.windFactor ?? 1;
+      shared.uFog.value = env.fogIntensity ?? 0;
+      // 풀·모래·석재는 실내 환경맵의 영향을 받으므로 야외의 빛을 별도로 맞춘다.
+      const warm = shared.uSunsetMix.value, rainfall = shared.uRain.value;
+      const light = shared.uDaylight.value;
+      shared.fieldLight.value.setRGB(
+        0.025 + 0.94 * light * (1 - 0.55 * rainfall),
+        0.037 + 0.96 * light * (1 - 0.48 * rainfall - 0.48 * warm),
+        0.080 + 0.92 * light * (1 - 0.09 * rainfall - 0.35 * warm)
+      );
       // 비가 내리면 수반 석재 테두리가 젖어 더 짙고 매끄러워진다.
       const wet = Math.max(env.rainIntensity ?? 0, (env.snowIntensity ?? 0) * 0.4);
       curbMaterial.roughness = 0.82 - 0.34 * wet;
-      curbMaterial.color.setRGB(0.404 * (1 - 0.32 * wet), 0.416 * (1 - 0.32 * wet), 0.392 * (1 - 0.30 * wet));
+      curbMaterial.color.setHex(0x676a64).multiplyScalar(1 - 0.5 * wet).multiply(shared.fieldLight.value);
+      if (sandMaterial) {
+        sandMaterial.color.setHex(0xd9cfb8).multiplyScalar(0.45 - 0.31 * wet)
+          .lerp(snowTint, shared.uFrostMix.value).multiply(shared.fieldLight.value);
+      }
     },
     update(dt, active = true) {
       sky.position.copy(camera.position);
-      precipUniforms.anchorZ.value = camera.position.z;
-      precipUniforms.anchorY.value = camera.position.y;
-      grass.visible = graphicsLevel.value > 0;
-      grass.count = graphicsLevel.value === 2 ? count : count / 2;
-      const precipActive = graphicsLevel.value > 0
-        && Math.max(shared.uRain.value, shared.uSnow.value) > 0.04;
-      precipitation.visible = precipActive;
-      if (precipActive) {
-        precipitation.count = graphicsLevel.value === 2 ? dropCount : Math.floor(dropCount * 0.55);
+      const level = graphicsLevel.value;
+      grass.visible = level > 0;
+      grass.count = level === 2 ? count : count / 2;
+      const motion = level > 0 && !reducedMotion.matches;
+      rain.visible = motion && shared.uRain.value > 0.01;
+      snow.visible = motion && shared.uSnow.value > 0.01;
+      precipitation.visible = rain.visible || snow.visible;
+      if (rain.visible) {
+        const budget = mobile ? 0.59 : 1;
+        rain.count = Math.floor(rain.instanceMatrix.count * budget * (level === 2 ? 1 : 0.56));
       }
-      if (graphicsLevel.value > 0 && active && !document.hidden && !reducedMotion.matches) elapsed += dt;
-      waterUniforms.time.value = elapsed;
+      if (snow.visible) snow.count = Math.floor(snow.instanceMatrix.count * (level === 2 ? 1 : 0.56));
+      if (motion && active && !document.hidden) {
+        shared.atmosphereTime.value += dt;
+        // 경과 시간에 새 풍속을 곱하면 모드를 바꾸는 순간 구름과 파문이 순간 이동한다.
+        shared.windTime.value += dt * shared.uWind.value;
+      }
     },
   };
 }

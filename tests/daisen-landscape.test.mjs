@@ -85,7 +85,7 @@ test('curved multi-blade grass tuft keeps roots at ground level and normals poin
   assert.equal(tips, 7);
 });
 
-test('landscape weather sync toggles rain and snow particles and compiles seasonal shaders', () => {
+function withLandscape(check, { mobile = false, zEnd = -97 } = {}) {
   const prevDoc = globalThis.document, prevWin = globalThis.window;
   globalThis.document = {
     hidden: false,
@@ -99,23 +99,154 @@ test('landscape weather sync toggles rain and snow particles and compiles season
       }),
     }),
   };
-  globalThis.window = { matchMedia: () => ({ matches: false }) };
+  const reducedMotion = { matches: false };
+  globalThis.window = { matchMedia: () => reducedMotion };
   try {
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera();
     const level = { value: 2 };
-    const landscape = createDaisenLandscape({ scene, camera, zEnd: -97, mobile: false, graphicsLevel: level });
-    landscape.update(0.016, true);
-    assert.equal(landscape.precipitation.visible, false, 'clear weather draws zero precipitation particles');
+    const landscape = createDaisenLandscape({ scene, camera, zEnd, mobile, graphicsLevel: level });
+    check(landscape, level, reducedMotion);
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+  }
+}
 
-    landscape.setWeather({ snowLine: 0.9, frostMix: 0.8, snowIntensity: 0.75, rainIntensity: 0, windFactor: 1.3, daylight: 0.85 });
-    landscape.update(0.016, true);
-    assert.equal(landscape.precipitation.visible, true);
-
+test('rain and snow render before glass, overlap during transitions and stop at lower quality or reduced motion', () => {
+  withLandscape((landscape, level, reducedMotion) => {
+    const { precipitation } = landscape;
+    const rain = precipitation.getObjectByName('daisen-rain');
+    const snow = precipitation.getObjectByName('daisen-snow');
+    for (const layer of [rain, snow]) {
+      assert.ok(layer.renderOrder < 0, 'transparent drops must precede the window pane at renderOrder 0');
+      assert.ok(layer.material.transparent && !layer.material.depthWrite);
+    }
+    landscape.update(0.016);
+    assert.equal(precipitation.visible, false);
+    landscape.setWeather({ snowIntensity: 0.75 });
+    landscape.update(0.016);
+    assert.ok(precipitation.visible && snow.visible && !rain.visible);
+    landscape.setWeather({ rainIntensity: 0.45, snowIntensity: 0.3 });
+    landscape.update(0.016);
+    assert.ok(snow.visible && rain.visible);
+    assert.equal(rain.material.uniforms.intensity.value, 0.45);
+    assert.equal(snow.material.uniforms.intensity.value, 0.3);
+    const fullCount = rain.count;
+    landscape.setWeather({ rainIntensity: 0.8 });
+    level.value = 1;
+    landscape.update(0.016);
+    assert.ok(!snow.visible && rain.visible && rain.count > 0 && rain.count < fullCount);
     level.value = 0;
-    landscape.update(0.016, true);
-    assert.equal(landscape.precipitation.visible, false, 'low graphics disables precipitation particles');
+    landscape.update(0.016);
+    assert.equal(precipitation.visible, false);
+    level.value = 2;
+    reducedMotion.matches = true;
+    landscape.update(0.016);
+    assert.equal(precipitation.visible, false);
+    reducedMotion.matches = false;
+    landscape.update(0.016);
+    assert.equal(rain.count, fullCount);
+  });
+});
 
+test('rain impacts follow the pool extent and clock while snow follows the changing wind', () => {
+  withLandscape(({ precipitation, sky, water, setWeather, update }) => {
+    const rain = precipitation.getObjectByName('daisen-rain').material.uniforms;
+    const snow = precipitation.getObjectByName('daisen-snow').material.uniforms;
+    const pool = water.material.uniforms;
+    const bounds = new THREE.Box3().setFromObject(water);
+    assert.ok(Math.abs(rain.poolBounds.value.x - bounds.min.z) < 1e-5);
+    assert.ok(Math.abs(rain.poolBounds.value.y - bounds.max.z) < 1e-5);
+    assert.equal(rain.time, pool.time);
+    assert.equal(rain.intensity, pool.uRain);
+    assert.equal(snow.time, pool.time);
+    assert.equal(snow.windTime, sky.material.uniforms.windTime);
+    assert.equal(snow.uWind, sky.material.uniforms.uWind);
+    assert.equal(snow.uWind, rain.uWind);
+
+    setWeather({ rainIntensity: 0.7, snowIntensity: 0.2, windFactor: 2 });
+    update(1);
+    setWeather({ rainIntensity: 0.3, snowIntensity: 0.6, windFactor: 0.5 });
+    update(0.5);
+    assert.equal(rain.time.value, 1.5);
+    assert.equal(rain.intensity.value, 0.3);
+    assert.equal(snow.intensity.value, 0.6);
+    assert.equal(snow.uWind.value, 0.5);
+    assert.equal(snow.windTime.value, 2.25);
+  }, { zEnd: -137 });
+});
+
+function checkCoverage(layer, attrName) {
+  const attr = layer.geometry.getAttribute(attrName);
+  const points = Array.from({ length: attr.count }, (_, i) =>
+    new THREE.Vector2(attr.getX(i), attrName === 'gridCell' ? attr.getY(i) : attr.getZ(i)));
+  if (attrName === 'gridCell') {
+    const cells = new Set(points.slice(0, layer.count).map(p => `${p.x},${p.y}`));
+    assert.equal(cells.size, layer.count, 'each active rain cell must have a distinct impact point');
+  }
+  // 전체 분포의 범위를 기준으로 실제 그리는 부분이 한쪽에 몰리지 않는지 확인한다.
+  const bounds = new THREE.Box2().setFromPoints(points);
+  const bins = Array(16).fill(0);
+  const bin = v => Math.min(3, Math.floor(v * 4));
+  const uv = new THREE.Vector2();
+  for (let i = 0; i < layer.count; i++) {
+    bounds.getParameter(points[i], uv);
+    bins[bin(uv.x) + 4 * bin(uv.y)]++;
+  }
+  const mean = layer.count / bins.length;
+  assert.ok(bins.every(n => n > mean * 0.45 && n < mean * 1.6), `${layer.name} distribution: ${bins}`);
+}
+
+test('quality changes preserve rain cells and snow seeds across the full view on desktop and mobile', () => {
+  for (const mobile of [false, true]) {
+    withLandscape(({ precipitation, setWeather, update }, level) => {
+      setWeather({ rainIntensity: 0.8, snowIntensity: 0.6 });
+      update(0);
+      for (const [name, attrName] of [['daisen-rain', 'gridCell'], ['daisen-snow', 'seed']]) {
+        const layer = precipitation.getObjectByName(name);
+        const initial = layer.geometry.getAttribute(attrName).array.slice();
+        const fullCount = layer.count;
+        checkCoverage(layer, attrName);
+        level.value = 1;
+        update(0);
+        assert.ok(layer.visible && layer.count > 0 && layer.count < fullCount);
+        assert.deepEqual(layer.geometry.getAttribute(attrName).array, initial);
+        checkCoverage(layer, attrName);
+        level.value = 2;
+        update(0);
+        assert.equal(layer.count, fullCount);
+        assert.deepEqual(layer.geometry.getAttribute(attrName).array, initial);
+      }
+    }, { mobile });
+  }
+});
+
+test('wind changes do not move the clouds retroactively and the reflection uses the same sky and fog', () => {
+  withLandscape((landscape, level, reducedMotion) => {
+    const sky = landscape.sky.material.uniforms;
+    const pool = landscape.water.material.uniforms;
+    assert.equal(pool.windTime, sky.windTime);
+    assert.equal(pool.uFog, sky.uFog);
+    landscape.update(120);
+    landscape.setWeather({ windFactor: 2, fogIntensity: 0.65 });
+    landscape.update(0.25);
+    assert.equal(sky.windTime.value, 120.5);
+    assert.equal(pool.time.value, 120.25);
+    assert.equal(pool.uFog.value, 0.65);
+    landscape.update(3, false);
+    document.hidden = true;
+    landscape.update(3);
+    document.hidden = false;
+    reducedMotion.matches = true;
+    landscape.update(3);
+    assert.equal(sky.windTime.value, 120.5);
+    assert.equal(pool.time.value, 120.25);
+  });
+});
+
+test('the field and grass share the seasonal lighting and shader uniforms', () => {
+  withLandscape(landscape => {
     const bank = landscape.group.children.find(m => m.name === 'daisen-low-bank');
     const grass = landscape.group.children.find(m => m.name === 'daisen-wind-grass');
     const s1 = { ...THREE.ShaderLib.standard, uniforms: {} };
@@ -124,8 +255,9 @@ test('landscape weather sync toggles rain and snow particles and compiles season
     const s2 = { ...THREE.ShaderLib.standard, uniforms: {} };
     grass.material.onBeforeCompile(s2);
     assert.ok(s2.fragmentShader.includes('autumnReed') && s2.fragmentShader.includes('winterReed'));
-  } finally {
-    globalThis.document = prevDoc;
-    globalThis.window = prevWin;
-  }
+    assert.equal(s1.uniforms.fieldLight, s2.uniforms.fieldLight);
+    assert.equal(s1.uniforms.windTime, s2.uniforms.windTime);
+    landscape.setWeather({ daylight: 0 });
+    assert.ok(s1.uniforms.fieldLight.value.g < 0.1);
+  });
 });

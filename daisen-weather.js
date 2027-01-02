@@ -7,18 +7,6 @@ export const DAISEN_COORDS = Object.freeze({
   timezone: 'Asia/Tokyo',
 });
 
-export const WEATHER_STORAGE_KEY = 'museum.weather.v1';
-
-export const WEATHER_MODES = Object.freeze([
-  'live',      // 다이센 현지 실시간 계절·날씨·시간대
-  'exchange',  // 2026년 7월 답사 당시 (맑은 여름 아침)
-  'spring',    // 봄 신록과 정상 잔설
-  'autumn',    // 가을 단풍과 황금 들판
-  'sunset',    // 석양에 물든 역다이센(逆さ大山)
-  'winter',    // 겨울 호키후지 설산과 눈송이
-  'rain',      // 비 내리는 현무암 수반과 운무
-]);
-
 const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
 const smoothstep = (e0, e1, x) => {
   const t = clamp((x - e0) / (e1 - e0));
@@ -107,8 +95,12 @@ function seasonalWeightsFromDayOfYear(doy) {
 }
 
 function buildLightingFromState(s) {
-  const clearSun = 1 - 0.62 * s.cloudiness - 0.25 * Math.max(s.rainIntensity, s.snowIntensity);
-  const sunIntensity = clamp(0.08 + 0.72 * s.daylight * Math.max(0.18, clearSun) + 0.16 * s.sunsetMix, 0.08, 0.88);
+  // 흐린 낮에도 실내 확산광은 남기되 창틀이 선명하게 비치는 직사광은 걷어 낸다.
+  const direct = (1 - smoothstep(0.40, 0.90, s.cloudiness))
+    * (1 - smoothstep(0.0, 0.55, Math.max(s.rainIntensity, s.snowIntensity)))
+    * (1 - s.fogIntensity);
+  const daylightSun = lerp(0.12, 0.72 * (1 - 0.62 * s.cloudiness), direct);
+  const sunIntensity = clamp(0.08 + s.daylight * daylightSun + 0.16 * s.sunsetMix * direct, 0.08, 0.88);
   let sunRgb = [1.0, 0.976, 0.94];
   sunRgb = lerpRgb(sunRgb, [1.0, 0.64, 0.42], s.sunsetMix * 0.88);
   sunRgb = lerpRgb([0.56, 0.66, 0.84], sunRgb, smoothstep(0.0, 0.42, s.daylight));
@@ -117,67 +109,14 @@ function buildLightingFromState(s) {
   hemiSky = lerpRgb(hemiSky, [0.98, 0.84, 0.78], s.sunsetMix * 0.55);
   hemiSky = lerpRgb([0.58, 0.65, 0.78], hemiSky, smoothstep(0.0, 0.45, s.daylight));
 
-  const floorSunOpacity = clamp(
-    s.daylight * (1 - 0.78 * s.cloudiness) * (1 - 0.85 * Math.max(s.rainIntensity, s.snowIntensity))
-    + 0.32 * s.sunsetMix * (1 - 0.5 * s.cloudiness),
-    0, 1
+  const floorSunOpacity = direct * clamp(
+    s.daylight * (1 - 0.78 * s.cloudiness) + 0.32 * s.sunsetMix * (1 - 0.5 * s.cloudiness)
   );
   const floorSunRgb = lerpRgb([1.0, 1.0, 1.0], [1.0, 0.78, 0.60], s.sunsetMix * 0.85);
   return { sunIntensity, sunRgb, hemiSky, floorSunOpacity, floorSunRgb };
 }
 
-export function computeDaisenEnvironment({ mode = 'live', nowMs = Date.now(), liveData = null } = {}) {
-  const cleanMode = WEATHER_MODES.includes(mode) ? mode : 'live';
-
-  if (cleanMode !== 'live') {
-    const presets = {
-      exchange: {
-        season: 'summer', seasonKo: '7월 답사', seasonJa: '7月交流',
-        conditionKo: '맑음', conditionJa: '晴れ',
-        snowLine: 0, autumnMix: 0, springMix: 0, frostMix: 0,
-        daylight: 1.0, sunsetMix: 0, cloudiness: 0.28, rainIntensity: 0, snowIntensity: 0, windFactor: 1.0,
-      },
-      spring: {
-        season: 'spring', seasonKo: '봄', seasonJa: '春',
-        conditionKo: '신록·잔설', conditionJa: '新緑・残雪',
-        snowLine: 0.34, autumnMix: 0, springMix: 1.0, frostMix: 0,
-        daylight: 0.98, sunsetMix: 0.04, cloudiness: 0.24, rainIntensity: 0, snowIntensity: 0, windFactor: 0.9,
-      },
-      autumn: {
-        season: 'autumn', seasonKo: '가을', seasonJa: '秋',
-        conditionKo: '단풍·황금들판', conditionJa: '紅葉・黄金野',
-        snowLine: 0.06, autumnMix: 1.0, springMix: 0, frostMix: 0.05,
-        daylight: 0.94, sunsetMix: 0.22, cloudiness: 0.26, rainIntensity: 0, snowIntensity: 0, windFactor: 1.05,
-      },
-      sunset: {
-        season: 'summer', seasonKo: '석양', seasonJa: '夕暮れ',
-        conditionKo: '노을', conditionJa: '夕焼け',
-        snowLine: 0.0, autumnMix: 0.22, springMix: 0, frostMix: 0,
-        daylight: 0.52, sunsetMix: 1.0, cloudiness: 0.34, rainIntensity: 0, snowIntensity: 0, windFactor: 0.78,
-      },
-      winter: {
-        season: 'winter', seasonKo: '겨울', seasonJa: '冬',
-        conditionKo: '설산·강설', conditionJa: '雪化粧',
-        snowLine: 0.92, autumnMix: 0, springMix: 0, frostMix: 0.85,
-        daylight: 0.88, sunsetMix: 0, cloudiness: 0.62, rainIntensity: 0, snowIntensity: 0.72, windFactor: 1.28,
-      },
-      rain: {
-        season: 'summer', seasonKo: '비', seasonJa: '雨',
-        conditionKo: '빗방울 수반', conditionJa: '雨の水盤',
-        snowLine: 0, autumnMix: 0, springMix: 0.15, frostMix: 0,
-        daylight: 0.72, sunsetMix: 0, cloudiness: 0.92, rainIntensity: 0.82, snowIntensity: 0, windFactor: 1.35,
-      },
-    };
-    const p = presets[cleanMode];
-    return {
-      mode: cleanMode, isLive: false, hasLiveMeteo: false, temperatureC: null,
-      ...p,
-      ...buildLightingFromState(p),
-      hudSummary: `${p.seasonKo} · ${p.conditionKo}`,
-    };
-  }
-
-  // 실시간 모드: 일본 현지 날짜·태양 고도를 기본으로 두고, Open-Meteo 실측치가 있으면 결합한다.
+export function computeDaisenEnvironment({ nowMs = Date.now(), liveData = null } = {}) {
   const jst = jstComponents(nowMs);
   const seasonal = seasonalWeightsFromDayOfYear(jst.dayOfYear);
   const solarEl = solarElevationAtDaisen(jst);
@@ -187,35 +126,46 @@ export function computeDaisenEnvironment({ mode = 'live', nowMs = Date.now(), li
   let snowLine = seasonal.snowLine;
   let frostMix = seasonal.frostMix;
   let cloudiness = 0.34;
+  let fogIntensity = 0;
   let rainIntensity = 0;
   let snowIntensity = 0;
   let windFactor = 1.0;
   let conditionKo = daylight < 0.18 ? '밤하늘' : (sunsetMix > 0.48 ? '노을' : '현지 계절');
   let conditionJa = daylight < 0.18 ? '夜空' : (sunsetMix > 0.48 ? '夕焼け' : '現地の季節');
   let temperatureC = null;
-  const hasLiveMeteo = Boolean(liveData && typeof liveData === 'object');
+  const hasLiveMeteo = Number.isFinite(liveData?.weatherCode);
 
   if (hasLiveMeteo) {
     const wmo = classifyWmoWeather(liveData.weatherCode);
+    fogIntensity = wmo.kind === 'fog' ? 1 : 0;
     conditionKo = wmo.ko;
     conditionJa = wmo.ja;
     if (Number.isFinite(liveData.cloudCover)) {
-      cloudiness = clamp(Math.max(wmo.cloudMin * 0.65, liveData.cloudCover / 100));
+      cloudiness = clamp(Math.max(wmo.cloudMin, liveData.cloudCover / 100));
     } else {
       cloudiness = wmo.cloudMin;
     }
     rainIntensity = wmo.rain;
     snowIntensity = wmo.snow;
-    if (Number.isFinite(liveData.precipitation) && liveData.precipitation > 0) {
-      const rate = clamp(0.32 + liveData.precipitation / 6, 0.32, 1);
-      if (snowIntensity > 0 || (Number.isFinite(liveData.snowfall) && liveData.snowfall > 0)
-          || (Number.isFinite(liveData.temperatureC) && liveData.temperatureC <= 1.2)) {
+    // 강수량과 날씨 코드의 갱신 시점이 다를 때도 화면과 한·일 상태 문구를 맞춘다.
+    const precipitation = Number.isFinite(liveData.precipitation) ? liveData.precipitation : 0;
+    const snowing = Number.isFinite(liveData.snowfall) && liveData.snowfall > 0;
+    if (precipitation > 0 || snowing) {
+      const rate = clamp(0.32 + precipitation / 6, 0.32, 1);
+      const cold = Number.isFinite(liveData.temperatureC) && liveData.temperatureC <= 1.2;
+      if (snowIntensity > 0 || snowing || (cold && !wmo.rain && !Number.isFinite(liveData.snowfall))) {
         snowIntensity = Math.max(snowIntensity, rate);
         rainIntensity = 0;
-        conditionKo = '눈'; conditionJa = '雪';
+        conditionKo = '눈';
+        conditionJa = '雪';
       } else {
         rainIntensity = Math.max(rainIntensity, rate);
+        if (!wmo.rain) {
+          conditionKo = '비';
+          conditionJa = '雨';
+        }
       }
+      cloudiness = Math.max(cloudiness, 0.56 + 0.32 * Math.max(rainIntensity, snowIntensity));
     }
     if (Number.isFinite(liveData.snowDepth) && liveData.snowDepth > 0.01) {
       snowLine = Math.max(snowLine, clamp(0.55 + liveData.snowDepth * 1.4));
@@ -236,7 +186,8 @@ export function computeDaisenEnvironment({ mode = 'live', nowMs = Date.now(), li
       windFactor = clamp(0.42 + liveData.windSpeedKmh / 16, 0.42, 2.35);
     }
     // 짙은 비구름·안개일 때는 노을 채도를 자연스럽게 가라앉힌다.
-    sunsetMix *= 1 - 0.62 * Math.max(rainIntensity, snowIntensity) - 0.28 * smoothstep(0.7, 1.0, cloudiness);
+    sunsetMix *= (1 - fogIntensity)
+      * (1 - 0.62 * Math.max(rainIntensity, snowIntensity) - 0.28 * smoothstep(0.7, 1.0, cloudiness));
     if (sunsetMix > 0.52 && rainIntensity === 0 && snowIntensity === 0 && wmo.kind !== 'cloudy') {
       conditionKo = `${wmo.ko}·노을`;
     } else if (daylight < 0.14 && rainIntensity === 0 && snowIntensity === 0) {
@@ -248,6 +199,7 @@ export function computeDaisenEnvironment({ mode = 'live', nowMs = Date.now(), li
     mode: 'live',
     isLive: true,
     hasLiveMeteo,
+    weatherTime: liveData?.time ?? null,
     season: seasonal.season,
     seasonKo: seasonal.seasonKo,
     seasonJa: seasonal.seasonJa,
@@ -261,6 +213,7 @@ export function computeDaisenEnvironment({ mode = 'live', nowMs = Date.now(), li
     daylight: clamp(daylight),
     sunsetMix: clamp(sunsetMix),
     cloudiness: clamp(cloudiness),
+    fogIntensity,
     rainIntensity: clamp(rainIntensity),
     snowIntensity: clamp(snowIntensity),
     windFactor: clamp(windFactor, 0.35, 2.4),
@@ -275,11 +228,17 @@ export function computeDaisenEnvironment({ mode = 'live', nowMs = Date.now(), li
 
 export function parseOpenMeteoResponse(json) {
   const cur = json?.current;
-  if (!cur || typeof cur !== 'object') return null;
+  if (!Number.isInteger(cur?.weather_code) || cur.weather_code < 0 || cur.weather_code > 99) return null;
+  // 요청한 Asia/Tokyo 현지 시각을 접속자 기기의 시간대로 해석하지 않는다.
+  if (typeof cur.time !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(cur.time)) return null;
+  const timeMs = Date.parse(cur.time + '+09:00');
+  if (!Number.isFinite(timeMs)) return null;
   const num = v => (typeof v === 'number' && Number.isFinite(v) ? v : null);
   return {
     temperatureC: num(cur.temperature_2m),
-    weatherCode: num(cur.weather_code) ?? 0,
+    weatherCode: cur.weather_code,
+    time: cur.time,
+    timeMs,
     cloudCover: num(cur.cloud_cover),
     precipitation: num(cur.precipitation),
     snowfall: num(cur.snowfall),
@@ -291,45 +250,32 @@ export function parseOpenMeteoResponse(json) {
 
 const NUMERIC_KEYS = [
   'snowLine', 'autumnMix', 'springMix', 'frostMix',
-  'daylight', 'sunsetMix', 'cloudiness', 'rainIntensity', 'snowIntensity',
+  'daylight', 'sunsetMix', 'cloudiness', 'fogIntensity', 'rainIntensity', 'snowIntensity',
   'windFactor', 'sunIntensity', 'floorSunOpacity',
 ];
 const RGB_KEYS = ['sunRgb', 'hemiSky', 'floorSunRgb'];
 
+const MINUTE = 60_000;
+const WEATHER_PERIOD = 15 * MINUTE;
+// 15분 간격의 자료가 교체될 때 서버와 기기의 시계 차이는 1분까지만 허용한다.
+const isFresh = (data, t) => data && t >= data.timeMs - MINUTE && t - data.timeMs < WEATHER_PERIOD + MINUTE;
+
 export function createDaisenWeatherController({
-  initialMode,
-  urlMode = null,
-  storage = null,
   fetchImpl = globalThis.fetch,
   now = () => Date.now(),
   onChange = () => {},
 } = {}) {
-  let savedMode = initialMode;
-  if (!savedMode && storage) {
-    try { savedMode = storage.getItem(WEATHER_STORAGE_KEY); } catch {}
-  }
-  const hasUrlOverride = Boolean(urlMode && WEATHER_MODES.includes(urlMode));
-  let mode = hasUrlOverride ? urlMode : (WEATHER_MODES.includes(savedMode) ? savedMode : 'live');
   let liveData = null;
-  let lastFetchAt = -Infinity;
+  let nextFetchAt = -Infinity;
   let inflight = null;
+  let lastTargetAt = now();
+  let target = computeDaisenEnvironment({ nowMs: lastTargetAt });
+  const current = { ...target, status: 'loading' };
 
-  let target = computeDaisenEnvironment({ mode, nowMs: now(), liveData });
-  let current = {
-    ...target,
-    sunRgb: [...target.sunRgb],
-    hemiSky: [...target.hemiSky],
-    floorSunRgb: [...target.floorSunRgb],
-  };
-
-  function recomputeTarget(snap = false) {
-    target = computeDaisenEnvironment({ mode, nowMs: now(), liveData });
-    if (snap) {
-      for (const k of NUMERIC_KEYS) current[k] = target[k];
-      for (const k of RGB_KEYS) current[k] = [...target[k]];
-    }
-    current.mode = target.mode;
-    current.isLive = target.isLive;
+  function recomputeTarget() {
+    lastTargetAt = now();
+    target = computeDaisenEnvironment({ nowMs: lastTargetAt, liveData });
+    current.weatherTime = target.weatherTime;
     current.hasLiveMeteo = target.hasLiveMeteo;
     current.season = target.season;
     current.seasonKo = target.seasonKo;
@@ -341,10 +287,16 @@ export function createDaisenWeatherController({
     onChange(current);
   }
 
-  async function refreshLive(force = false) {
-    if (mode !== 'live' || typeof fetchImpl !== 'function') return null;
+  function refreshLive(force = false) {
     const t = now();
-    if (!force && (inflight || t - lastFetchAt < 15 * 60_000)) return inflight;
+    if (liveData && !isFresh(liveData, t)) {
+      liveData = null;
+      current.status = 'loading';
+      nextFetchAt = -Infinity;
+      recomputeTarget();
+    }
+    if (inflight) return inflight;
+    if (!force && t < nextFetchAt) return Promise.resolve(liveData);
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), 6500) : 0;
     const url = `https://api.open-meteo.com/v1/forecast?latitude=${DAISEN_COORDS.latitude}`
@@ -352,18 +304,20 @@ export function createDaisenWeatherController({
       + '&current=temperature_2m,weather_code,cloud_cover,precipitation,snowfall,snow_depth,wind_speed_10m,is_day'
       + '&timezone=Asia%2FTokyo&forecast_days=1';
     inflight = Promise.resolve()
-      .then(() => fetchImpl(url, controller ? { signal: controller.signal } : undefined))
-      .then(res => (res && res.ok ? res.json() : null))
-      .then(json => {
-        const parsed = parseOpenMeteoResponse(json);
-        if (parsed) {
-          liveData = parsed;
-          lastFetchAt = now();
-          recomputeTarget(false);
-        }
-        return parsed;
-      })
+      .then(() => fetchImpl(url, { cache: 'no-store', signal: controller?.signal }))
+      .then(res => res.ok ? res.json() : null)
+      .then(parseOpenMeteoResponse)
       .catch(() => null)
+      .then(data => {
+        const receivedAt = now();
+        liveData = isFresh(data, receivedAt) ? data : null;
+        current.status = liveData ? 'ready' : 'unavailable';
+        // 접속 시각이 아닌 기상 자료의 15분 경계에 맞춘다. 지연·실패 시 1분 뒤 재시도한다.
+        const nextPeriodAt = liveData && liveData.timeMs + WEATHER_PERIOD;
+        nextFetchAt = nextPeriodAt > receivedAt ? nextPeriodAt : receivedAt + MINUTE;
+        recomputeTarget();
+        return liveData;
+      })
       .finally(() => {
         if (timer) clearTimeout(timer);
         inflight = null;
@@ -371,31 +325,11 @@ export function createDaisenWeatherController({
     return inflight;
   }
 
-  function select(nextMode, persist = true) {
-    if (!WEATHER_MODES.includes(nextMode)) return current;
-    mode = nextMode;
-    if (persist && storage && !hasUrlOverride) {
-      try { storage.setItem(WEATHER_STORAGE_KEY, mode); } catch {}
-    }
-    recomputeTarget(false);
-    if (mode === 'live') refreshLive(false);
-    return current;
-  }
-
-  function cycle() {
-    const next = WEATHER_MODES[(WEATHER_MODES.indexOf(mode) + 1) % WEATHER_MODES.length];
-    return select(next, true);
-  }
-
-  let clockAcc = 0;
   function update(dt, hidden = false) {
-    if (!hidden && mode === 'live') {
-      clockAcc += dt;
-      if (clockAcc >= 60) {
-        clockAcc = 0;
-        recomputeTarget(false);
-        refreshLive(false);
-      }
+    if (!hidden) {
+      const t = now();
+      if (t >= nextFetchAt || t < lastTargetAt) refreshLive(t < lastTargetAt);
+      if (Math.abs(t - lastTargetAt) >= MINUTE) recomputeTarget();
     }
     const alpha = 1 - Math.exp(-Math.min(0.25, Math.max(0, dt)) * 2.6);
     if (alpha <= 0) return current;
@@ -405,11 +339,9 @@ export function createDaisenWeatherController({
   }
 
   return {
-    get mode() { return mode; },
+    get mode() { return 'live'; },
     get state() { return current; },
     get target() { return target; },
-    select,
-    cycle,
     refreshLive,
     update,
   };

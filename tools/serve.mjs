@@ -14,7 +14,7 @@ const MIME = {
   '.mjs': 'text/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png',
-  '.mp4': 'video/mp4', '.css': 'text/css; charset=utf-8',
+  '.mp4': 'video/mp4', '.mp3': 'audio/mpeg', '.css': 'text/css; charset=utf-8',
 };
 
 function parseRange(value, size) {
@@ -63,6 +63,7 @@ http.createServer((req, res) => {
     || pathname === '/graphics-quality.js'
     || pathname === '/daisen-landscape.js'
     || pathname === '/daisen-weather.js'
+    || pathname === '/window-ambience.js'
     || pathname === '/cinema-playback.js'
     || pathname === '/quiz-data.js' || pathname === '/manifest.json'
     || pathname.startsWith('/lib/')
